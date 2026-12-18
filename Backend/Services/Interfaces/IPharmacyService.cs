@@ -12,7 +12,9 @@ public interface IPharmacyService
         DispensePrescriptionDto dto,
         int pharmacyId,
         int branchId,
-        int userId);
+        int userId,
+        string? idempotencyKey = null,
+        string? correlationId = null);
 
     // =====================================================
     // GET PENDING PRESCRIPTIONS
@@ -38,7 +40,9 @@ public interface IPharmacyService
     Task<int> GenerateBillAsync(
         GeneratePharmacyBillDto dto,
         int pharmacyId,
-        int branchId);
+        int branchId,
+        string? idempotencyKey = null,
+        int? userId = null);
 
     // =====================================================
     // PAY PHARMACY BILL

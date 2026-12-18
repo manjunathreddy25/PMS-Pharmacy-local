@@ -17,13 +17,16 @@ public class BillingOperationsController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly ReturnBillEligibilityService _eligibility;
 
     public BillingOperationsController(
         AppDbContext db,
-        PharmacyPermissionChecker permissionChecker)
+        PharmacyPermissionChecker permissionChecker,
+        ReturnBillEligibilityService eligibility)
     {
         _db = db;
         _permissionChecker = permissionChecker;
+        _eligibility = eligibility;
     }
 
     // =====================================================
@@ -272,6 +275,8 @@ public class BillingOperationsController : PharmacyApiControllerBase
     public async Task<IActionResult> Bill(
         int id)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
         var permissionError =
             await CheckSalesPermission("View");
 
@@ -382,6 +387,8 @@ public class BillingOperationsController : PharmacyApiControllerBase
                 new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
         }
 
+        var elig = await _eligibility.EvaluateAsync(PharmacyId, BranchId, id);
+
         return Ok(new
         {
             Success = true,
@@ -398,6 +405,10 @@ public class BillingOperationsController : PharmacyApiControllerBase
                 bill.PaidAmount,
                 bill.BalanceDue,
                 bill.PaymentStatus,
+                isFullySettled = elig.IsFullySettled,
+                returnEligible = elig.ReturnEligible,
+                outstandingAmount = elig.OutstandingAmount,
+                ineligibilityCode = elig.IneligibilityCode,
                 bill.Items,
                 bill.Payments,
                 invoice

@@ -118,6 +118,8 @@ builder.Services.AddHostedService<PharmacySubscriptionEmailWorker>();
 builder.Services.AddHostedService<SubscriptionPurchaseNotificationWorker>();
 builder.Services.AddHostedService<NotificationEmailWorker>();
 builder.Services.AddScoped<PharmacyEvidenceService>();
+builder.Services.AddScoped<ReturnBillEligibilityService>();
+builder.Services.AddSingleton<MedicineExpiryService>();
 builder.Services.AddHostedService<CaptureEventOutboxWorker>();
 
 // =====================================================

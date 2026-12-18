@@ -10,6 +10,7 @@ namespace AuthDemo.Services;
 public sealed class AdminNotificationService(
     AppDbContext db,
     IEmailService emailService,
+    MedicineExpiryService expiryService,
     ILogger<AdminNotificationService> logger)
 {
     private const int MaxEmailAttempts = 10;
@@ -293,6 +294,17 @@ public sealed class AdminNotificationService(
                         branchName = br.BranchName
                     });
 
+                    var expDateOnly = DateOnly.FromDateTime(b.ExpiryDate.Date);
+                    var todayDateOnly = DateOnly.FromDateTime(today);
+                    var threshold = expiryService.ClassifyAlertThreshold(expDateOnly, todayDateOnly, maxWarningDays);
+                    var thresholdKey = threshold?.ThresholdKey ?? "30d";
+                    var severity = threshold?.Severity ?? "Normal";
+                    var title = daysToExpiry == 0
+                        ? $"Medicine Expires Today: {b.MedicineName}"
+                        : daysToExpiry <= 7
+                            ? $"Urgent Expiry ({daysToExpiry}d): {b.MedicineName}"
+                            : "Medicine Approaching Expiry";
+
                     var eligibleAdmins = branchAdmins.Where(a =>
                     {
                         var warnDays = adminSettings.TryGetValue(a.Id, out var s)
@@ -306,13 +318,17 @@ public sealed class AdminNotificationService(
                         await DispatchToAdminsAsync(
                             eligibleAdmins, adminSettings, br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
                             type: "NearExpiry",
-                            severity: "High",
+                            severity: severity,
                             refType: "InventoryBatch",
                             refId: b.Id,
-                            dedupeKey: $"inv:nearexp:{br.PharmacyId}:{br.BranchId}:{b.Id}:a{alert.Id}",
-                            title: "Medicine Approaching Expiry",
-                            message: $"{b.MedicineName} batch {b.BatchNumber} expires in {daysToExpiry} day(s) ({b.ExpiryDate:yyyy-MM-dd}) at {br.BranchName}.",
-                            emailSubject: $"Expiry Warning: {b.MedicineName} batch {b.BatchNumber} expires in {daysToExpiry} day(s)",
+                            dedupeKey: $"inv:nearexp:{thresholdKey}:{br.PharmacyId}:{br.BranchId}:{b.Id}:{b.ExpiryDate:yyyyMMdd}",
+                            title: title,
+                            message: daysToExpiry == 0
+                                ? $"{b.MedicineName} batch {b.BatchNumber} expires TODAY ({b.ExpiryDate:yyyy-MM-dd}) at {br.BranchName}."
+                                : $"{b.MedicineName} batch {b.BatchNumber} expires in {daysToExpiry} day(s) ({b.ExpiryDate:yyyy-MM-dd}) at {br.BranchName}.",
+                            emailSubject: daysToExpiry == 0
+                                ? $"High Alert: {b.MedicineName} batch {b.BatchNumber} expires today"
+                                : $"Expiry Warning: {b.MedicineName} batch {b.BatchNumber} expires in {daysToExpiry} day(s)",
                             metadataJson: metadata,
                             now: now,
                             ct: ct);

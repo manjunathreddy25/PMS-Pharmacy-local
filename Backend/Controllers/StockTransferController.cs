@@ -777,14 +777,18 @@ public class StockTransferController : PharmacyApiControllerBase
                     });
                 }
 
-                if (sourceBatch.ExpiryDate <=
+                if (sourceBatch.ExpiryDate.Date <
                     DateTime.UtcNow.Date)
                 {
                     return BadRequest(new
                     {
                         Success = false,
+                        ErrorCode = "MEDICINE_BATCH_EXPIRED",
+                        MedicineId = item.MedicineId,
+                        BatchId = sourceBatch.Id,
+                        BatchNumber = sourceBatch.BatchNumber,
                         Message =
-                            "Expired batch cannot be dispatched."
+                            "This medicine batch has expired and cannot be transferred or dispensed."
                     });
                 }
 

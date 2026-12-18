@@ -10,7 +10,7 @@ namespace AuthDemo.Controllers;
 
 [ApiController]
 [Route("api/pharmacy")]
-[Authorize(Roles = "PharmacyAdmin")]
+[Authorize(Roles = "PharmacyAdmin,Pharmacist")]
 public class PharmacyReportsController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
@@ -32,6 +32,24 @@ public class PharmacyReportsController : PharmacyApiControllerBase
         string module,
         string action)
     {
+        if (User.IsInRole("Pharmacist"))
+        {
+            var assigned = await _db.Users.AsNoTracking().AnyAsync(u =>
+                u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
+                u.PharmacyId == PharmacyId && u.BranchId == BranchId &&
+                u.Branch != null && u.Branch.PharmacyId == PharmacyId && u.Branch.IsActive);
+
+            if (!assigned)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    Success = false,
+                    Code = "ASSIGNMENT_INVALID",
+                    Message = "No active pharmacist assignment for this pharmacy branch."
+                });
+            }
+        }
+
         var allowed =
             await _permissionChecker.HasPermissionAsync(
                 UserId,
@@ -45,6 +63,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                 new
                 {
                     Success = false,
+                    Code = "PERMISSION_DENIED",
                     Message =
                         $"You do not have {action} permission for {module}."
                 });
@@ -63,6 +82,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
     // Pharmacy-wide by default. branchId is the PUBLIC, pharmacy-scoped branch number.
     // Range uses UTC calendar dates, consistently with BillDate timestamps.
     [HttpGet("dashboard")]
+    [Authorize(Roles = "PharmacyAdmin")]
     public async Task<IActionResult> Dashboard(
         [FromQuery] string range = "today",
         [FromQuery] int? branchId = null,
@@ -222,6 +242,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
     // =====================================================
 
     [HttpGet("reports/sales")]
+    [Authorize(Roles = "PharmacyAdmin")]
     public async Task<IActionResult> Sales(
         [FromQuery] DateTime from,
         [FromQuery] DateTime to,
@@ -377,6 +398,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
         [FromQuery] DateTime from,
         [FromQuery] DateTime to)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
         var permissionError =
             await CheckPermission(
                 "Reports",
@@ -444,6 +466,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
     public async Task<IActionResult> Expiry(
         [FromQuery] int days = 30)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
         var permissionError =
             await CheckPermission(
                 "Reports",
@@ -696,10 +719,17 @@ public class PharmacyReportsController : PharmacyApiControllerBase
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to)
     {
-        var permissionError =
-            await CheckPermission(
-                "Sales",
-                "View");
+        Response.Headers["Cache-Control"] = "no-store, private";
+        var permissionError = await CheckPermission(
+            User.IsInRole("Pharmacist") ? "Reports" : "Sales",
+            "View");
+
+        if (permissionError != null && User.IsInRole("Pharmacist"))
+        {
+            var salesFallback = await CheckPermission("Sales", "View");
+            if (salesFallback == null)
+                permissionError = null;
+        }
 
         if (permissionError != null)
             return permissionError;
@@ -726,21 +756,20 @@ public class PharmacyReportsController : PharmacyApiControllerBase
 
         if (from.HasValue)
         {
+            var (startUtc, _) = PharmacyReportQueryHelper.ToUtcRange(from.Value, from.Value);
             query =
                 query.Where(x =>
                     x.PaymentDate >=
-                    from.Value);
+                    startUtc);
         }
 
         if (to.HasValue)
         {
-            var endDate =
-                to.Value.Date.AddDays(1);
-
+            var (_, endUtc) = PharmacyReportQueryHelper.ToUtcRange(to.Value, to.Value);
             query =
                 query.Where(x =>
                     x.PaymentDate <
-                    endDate);
+                    endUtc);
         }
 
         var items =
@@ -899,6 +928,14 @@ public class PharmacyReportsController : PharmacyApiControllerBase
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        var isPharmacist = User.IsInRole("Pharmacist");
+        if (isPharmacist)
+        {
+            var permissionError = await CheckPermission("Reports", "View");
+            if (permissionError != null) return permissionError;
+        }
+
         if (from.HasValue &&
             to.HasValue &&
             to.Value.Date <
@@ -921,7 +958,11 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                         u.Id == x.UserId &&
                         u.PharmacyId == PharmacyId));
 
-        if (userId.HasValue)
+        if (isPharmacist)
+        {
+            query = query.Where(x => x.UserId == UserId);
+        }
+        else if (userId.HasValue)
         {
             query =
                 query.Where(x =>
@@ -946,6 +987,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
             await query
                 .OrderByDescending(x =>
                     x.Timestamp)
+                .ThenByDescending(x => x.Id)
                 .Take(1000)
                 .Select(x => new
                 {
@@ -955,7 +997,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                     x.Action,
                     EntityName = x.Role,
                     Details = x.SystemAction ?? x.Action,
-                    x.IpAddress,
+                    IpAddress = isPharmacist ? null : x.IpAddress,
                     Timestamp = DateTime.SpecifyKind(x.Timestamp, DateTimeKind.Utc)
                 })
                 .ToListAsync();

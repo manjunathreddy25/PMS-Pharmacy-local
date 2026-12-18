@@ -29,8 +29,8 @@ public class Inventory
 
     public string StorageLocation { get; set; } = string.Empty;
 
-    // SQL Server rowversion prevents lost updates during simultaneous dispensing.
-    public byte[] RowVersion { get; set; } = Array.Empty<byte>();
+    // MySQL timestamp(6) / rowversion prevents lost updates during simultaneous dispensing.
+    public DateTime RowVersion { get; set; }
 
     public DateTime LastUpdated { get; set; } = DateTime.UtcNow;
 }

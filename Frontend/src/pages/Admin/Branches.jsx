@@ -75,7 +75,7 @@ function readStoredValue(key) {
 const idOf = (branch) => branch?._id || branch?.id || branch?.branchId || branch?.BranchId
 const nameOf = (branch) => branch?.name || branch?.branchName || branch?.BranchName || '-'
 const statusOf = (branch) => {
-  const value = branch?.status ?? branch?.isActive
+  const value = branch?.status ?? branch?.Status ?? branch?.isActive ?? branch?.IsActive
   if (typeof value === 'boolean') return value ? 'Active' : 'Inactive'
   return value || 'Active'
 }
@@ -468,6 +468,8 @@ export default function AdminBranches() {
         } catch {}
       }
       const pName = selectedPharmacy ? pharmacyNameOf(selectedPharmacy) : ''
+      const nextStatus = form.status === 'Inactive' ? 'Inactive' : 'Active'
+      const nextActive = nextStatus === 'Active'
       const payload = {
         ...(activePharmacyId ? { pharmacyId: Number(activePharmacyId) || activePharmacyId, PharmacyId: Number(activePharmacyId) || activePharmacyId } : {}),
         name: form.name.trim(),
@@ -479,6 +481,10 @@ export default function AdminBranches() {
         state: form.state ? form.state.trim() : '',
         country: form.country ? form.country.trim() : 'India',
         postalCode: form.postalCode ? form.postalCode.trim() : '',
+        status: nextStatus,
+        Status: nextStatus,
+        isActive: nextActive,
+        IsActive: nextActive,
       }
       if (isEditing) {
         const editId = idOf(currentBranch)
@@ -492,6 +498,14 @@ export default function AdminBranches() {
           } catch (err) {
             branchError = err
           }
+          if (statusOf(currentBranch) !== nextStatus) {
+            try {
+              await changePharmacyBranchStatus(editId, { status: nextStatus, isActive: nextActive, IsActive: nextActive })
+              branchSaved = true
+            } catch (err) {
+              branchError = branchError || err
+            }
+          }
         }
         // Main branch details are also derived from pharmacy settings, so keep them in sync
         if (isMain) {
@@ -503,16 +517,15 @@ export default function AdminBranches() {
               phoneNumber: payload.phone || current.phoneNumber,
               emailAddress: payload.email || current.emailAddress,
               address: payload.address || current.address,
-              isActive: current.isActive ?? current.IsActive ?? true,
+              isActive: nextActive,
             }, { authRole: 'pharmacyAdmin' })
             branchSaved = true
           } catch (err) {
             branchError = branchError || err
           }
-          loadMainBranchDetails()
         }
         if (!branchSaved) throw branchError || new Error('Unable to update branch.')
-        const patch = (item) => (idOf(item) === editId ? { ...item, ...payload } : item)
+        const patch = (item) => (String(idOf(item)) === String(editId) ? { ...item, ...payload } : item)
         setBranches((items) => items.map(patch))
         if (isMain) setMainBranch((m) => (m ? { ...m, ...payload } : m))
       }
@@ -556,7 +569,11 @@ export default function AdminBranches() {
     if (!id) return
     const nextActive = !isActive(branch)
     const nextStatus = nextActive ? 'Active' : 'Inactive'
-    setBranches((items) => items.map((item) => idOf(item) === id ? { ...item, status: nextStatus, isActive: nextActive } : item))
+    const statusPatch = { status: nextStatus, Status: nextStatus, isActive: nextActive, IsActive: nextActive }
+    setBranches((items) => items.map((item) => (String(idOf(item)) === String(id) ? { ...item, ...statusPatch } : item)))
+    if (branch?.isMainBranch || String(idOf(mainBranch)) === String(id)) {
+      setMainBranch((m) => (m ? { ...m, ...statusPatch } : m))
+    }
     try {
       await changePharmacyBranchStatus(id, { status: nextStatus, isActive: nextActive, IsActive: nextActive })
       showToast(`Sub branch marked as ${nextStatus}.`)

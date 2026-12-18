@@ -267,9 +267,6 @@ function UserProfileMenu({ roleType = 'pharmacy-admin', connectionStatus }) {
                 <span className="hc-dropdown-item-title">
                   My Profile
                 </span>
-                <span className="hc-dropdown-item-subtitle">
-                  View and edit your profile
-                </span>
               </span>
 
               <MenuIcon name="chevronRight" size={16} className="hc-dropdown-chevron" />
@@ -288,9 +285,6 @@ function UserProfileMenu({ roleType = 'pharmacy-admin', connectionStatus }) {
               <span className="hc-dropdown-item-content">
                 <span className="hc-dropdown-item-title">
                   Change Password
-                </span>
-                <span className="hc-dropdown-item-subtitle">
-                  Update your password
                 </span>
               </span>
 
@@ -312,9 +306,6 @@ function UserProfileMenu({ roleType = 'pharmacy-admin', connectionStatus }) {
               <span className="hc-dropdown-item-content">
                 <span className="hc-dropdown-item-title">
                   Logout
-                </span>
-                <span className="hc-dropdown-item-subtitle">
-                  Sign out from your account
                 </span>
               </span>
             </button>

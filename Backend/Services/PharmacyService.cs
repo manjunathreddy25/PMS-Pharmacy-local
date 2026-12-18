@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using AuthDemo.Data;
 using AuthDemo.DTOs;
 using AuthDemo.Models;
@@ -10,10 +13,11 @@ public class PharmacyService : IPharmacyService
 {
     private readonly AppDbContext _context;
     private readonly IPharmacyRealtimeNotifier _realtime;
+    private readonly ILogger<PharmacyService> _logger;
 
-    public PharmacyService(AppDbContext context, IPharmacyRealtimeNotifier realtime)
+    public PharmacyService(AppDbContext context, IPharmacyRealtimeNotifier realtime, ILogger<PharmacyService> logger)
     {
-        _context = context; _realtime = realtime;
+        _context = context; _realtime = realtime; _logger = logger;
     }
 
     // =====================================================
@@ -57,7 +61,9 @@ public class PharmacyService : IPharmacyService
         DispensePrescriptionDto dto,
         int pharmacyId,
         int branchId,
-        int userId)
+        int userId,
+        string? idempotencyKey = null,
+        string? correlationId = null)
     {
         var scopedBranch =
             await GetActiveBranchAsync(
@@ -67,15 +73,15 @@ public class PharmacyService : IPharmacyService
         if (dto.Medicines == null ||
             dto.Medicines.Count == 0)
         {
-            throw new Exception(
-                "At least one medicine is required.");
+            throw new PharmacyOperationException(
+                400, "INVALID_DISPENSE_REQUEST", "At least one medicine is required.", "dispense", dto.PrescriptionId);
         }
 
         if (dto.Medicines.Any(x =>
                 x.Quantity <= 0))
         {
-            throw new Exception(
-                "Dispense quantity must be greater than zero.");
+            throw new PharmacyOperationException(
+                422, "INVALID_DISPENSE_QUANTITY", "Dispense quantity must be greater than zero.", "dispense", dto.PrescriptionId);
         }
 
         var duplicateItems =
@@ -90,255 +96,308 @@ public class PharmacyService : IPharmacyService
 
         if (duplicateItems.Count > 0)
         {
-            throw new Exception(
-                "Duplicate prescription items are not allowed.");
+            throw new PharmacyOperationException(
+                400, "DUPLICATE_PRESCRIPTION_ITEMS", "Duplicate prescription items are not allowed.", "dispense", dto.PrescriptionId);
         }
 
-        await using var transaction =
-            await _context.Database
-                .BeginTransactionAsync();
+        var normalizedKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
+        if (normalizedKey != null && normalizedKey.Length > 100)
+            throw new PharmacyOperationException(400, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must be at most 100 characters.", "dispense", dto.PrescriptionId);
 
-        try
+        var canonicalRequestHash = ComputeHash(
+            $"{dto.PrescriptionId}:" +
+            string.Join(",", dto.Medicines.OrderBy(m => m.PrescriptionItemId).Select(m => $"{m.PrescriptionItemId}={m.Quantity}")));
+
+        if (normalizedKey != null)
         {
-            var prescription =
-                await _context.Prescriptions
-                    .Include(x =>
-                        x.Medicines)
-                    .ThenInclude(x =>
-                        x.Medicine)
-                    .FirstOrDefaultAsync(x =>
-                        x.Id ==
-                        dto.PrescriptionId &&
-                        x.PharmacyId == pharmacyId &&
-                        x.BranchId ==
-                        branchId);
-
-            if (prescription == null)
+            var existingIdem = await _context.PharmacyOperationIdempotencies.AsNoTracking()
+                .FirstOrDefaultAsync(x =>
+                    x.Operation == "dispense" && x.PharmacyId == pharmacyId && x.BranchId == branchId &&
+                    x.UserId == userId && x.IdempotencyKey == normalizedKey);
+            if (existingIdem != null)
             {
-                throw new Exception(
-                    "Prescription not found.");
+                if (!string.Equals(existingIdem.RequestHash, canonicalRequestHash, StringComparison.Ordinal))
+                    throw new PharmacyOperationException(409, "IDEMPOTENCY_KEY_REUSED",
+                        "Idempotency-Key was already used with different dispensing parameters.", "dispense", dto.PrescriptionId);
+                return "Medicines dispensed successfully.";
             }
+        }
 
-            if (prescription.ValidUntil.HasValue && prescription.ValidUntil.Value.Date < DateTime.UtcNow.Date)
-                throw new Exception("Prescription has expired and cannot be dispensed.");
-
-            if (prescription.Status ==
-                Prescription.StatusDispensed)
+        const int maxAttempts = 3;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            try
             {
-                throw new Exception(
-                    "Prescription already dispensed.");
-            }
-
-            if (prescription.Status ==
-                Prescription.StatusCancelled)
-            {
-                throw new Exception(
-                    "Cancelled prescription cannot be dispensed.");
-            }
-
-            foreach (var item in dto.Medicines)
-            {
-                var prescriptionItem =
-                    prescription.Medicines
-                        .FirstOrDefault(x =>
-                            x.Id ==
-                            item.PrescriptionItemId);
-
-                if (prescriptionItem == null)
+                if (normalizedKey != null)
                 {
-                    throw new Exception(
-                        "Prescription item not found.");
-                }
-
-                if (prescriptionItem.Status ==
-                    "Dispensed")
-                {
-                    throw new Exception(
-                        $"{prescriptionItem.Medicine.Name} has already been dispensed.");
-                }
-
-                var remainingPrescribed = prescriptionItem.Quantity - prescriptionItem.DispensedQuantity;
-                if (item.Quantity > remainingPrescribed)
-                {
-                    throw new Exception(
-                        $"Dispense quantity cannot exceed prescribed quantity for {prescriptionItem.Medicine.Name}.");
-                }
-
-                var inventory =
-                    await _context.Inventories
+                    var existingInTx = await _context.PharmacyOperationIdempotencies.AsNoTracking()
                         .FirstOrDefaultAsync(x =>
-                            x.MedicineId ==
-                            prescriptionItem.MedicineId &&
-                            x.BranchId ==
-                            branchId);
-
-                if (inventory == null)
-                {
-                    throw new Exception(
-                        $"Inventory not found for Medicine Id {prescriptionItem.MedicineId}.");
+                            x.Operation == "dispense" && x.PharmacyId == pharmacyId && x.BranchId == branchId &&
+                            x.UserId == userId && x.IdempotencyKey == normalizedKey);
+                    if (existingInTx != null)
+                    {
+                        if (!string.Equals(existingInTx.RequestHash, canonicalRequestHash, StringComparison.Ordinal))
+                            throw new PharmacyOperationException(409, "IDEMPOTENCY_KEY_REUSED",
+                                "Idempotency-Key was already used with different dispensing parameters.", "dispense", dto.PrescriptionId);
+                        await transaction.CommitAsync();
+                        return "Medicines dispensed successfully.";
+                    }
                 }
 
-                var reservedForItem = Math.Min(prescriptionItem.ReservedQuantity, item.Quantity);
-                if (reservedForItem > 0)
+                var prescription =
+                    await _context.Prescriptions
+                        .Include(x => x.Medicines)
+                        .ThenInclude(x => x.Medicine)
+                        .FirstOrDefaultAsync(x =>
+                            x.Id == dto.PrescriptionId &&
+                            x.PharmacyId == pharmacyId &&
+                            x.BranchId == branchId);
+
+                if (prescription == null)
                 {
-                    inventory.ReservedStock = Math.Max(0, inventory.ReservedStock - reservedForItem);
-                    inventory.AvailableStock += reservedForItem;
-                    prescriptionItem.ReservedQuantity -= reservedForItem;
+                    throw new PharmacyOperationException(404, "PRESCRIPTION_NOT_FOUND",
+                        "Prescription not found.", "dispense", dto.PrescriptionId);
                 }
 
-                if (inventory.AvailableStock <
-                    item.Quantity)
+                if (prescription.ValidUntil.HasValue && prescription.ValidUntil.Value.Date < DateTime.UtcNow.Date)
+                    throw new PharmacyOperationException(409, "PRESCRIPTION_EXPIRED",
+                        "Prescription has expired and cannot be dispensed.", "dispense", dto.PrescriptionId);
+
+                if (prescription.Status == Prescription.StatusDispensed)
                 {
-                    throw new Exception(
-                        $"Insufficient stock for {prescriptionItem.Medicine.Name}.");
+                    throw new PharmacyOperationException(409, "PRESCRIPTION_ALREADY_DISPENSED",
+                        "Prescription already dispensed.", "dispense", dto.PrescriptionId);
                 }
 
-                var today =
-                    DateTime.UtcNow.Date;
-
-                var batches =
-                    await _context.MedicineBatches
-                        .Where(x =>
-                            x.InventoryId ==
-                            inventory.Id &&
-                            x.RemainingQuantity > 0 &&
-                            !x.IsQuarantined &&
-                            !x.IsRecalled &&
-                            !x.Inventory.Medicine.IsRecalled &&
-                            x.ExpiryDate >= today)
-                        .OrderBy(x =>
-                            x.ExpiryDate)
-                        .ThenBy(x =>
-                            x.Id)
-                        .ToListAsync();
-
-                if (batches.Sum(x =>
-                        x.RemainingQuantity) <
-                    item.Quantity)
+                if (prescription.Status == Prescription.StatusCancelled)
                 {
-                    throw new Exception(
-                        $"Insufficient usable batch stock for {prescriptionItem.Medicine.Name}.");
+                    throw new PharmacyOperationException(409, "PRESCRIPTION_CANCELLED",
+                        "Cancelled prescription cannot be dispensed.", "dispense", dto.PrescriptionId);
                 }
 
-                var remainingToDispense =
-                    item.Quantity;
-
-                var runningBalance =
-                    inventory.CurrentStock;
-
-                foreach (var batch in batches)
+                foreach (var item in dto.Medicines)
                 {
-                    if (remainingToDispense <= 0)
-                        break;
+                    var prescriptionItem =
+                        prescription.Medicines.FirstOrDefault(x => x.Id == item.PrescriptionItemId);
 
-                    var issued =
-                        Math.Min(
-                            batch.RemainingQuantity,
-                            remainingToDispense);
+                    if (prescriptionItem == null)
+                        throw new PharmacyOperationException(404, "PRESCRIPTION_ITEM_NOT_FOUND",
+                            "Prescription item not found.", "dispense", dto.PrescriptionId);
 
-                    batch.RemainingQuantity -=
-                        issued;
+                    if (prescriptionItem.Status == "Dispensed")
+                        throw new PharmacyOperationException(409, "PRESCRIPTION_ALREADY_DISPENSED",
+                            $"{prescriptionItem.Medicine.Name} has already been dispensed.", "dispense", dto.PrescriptionId);
 
-                    remainingToDispense -=
-                        issued;
+                    var remainingPrescribed = prescriptionItem.Quantity - prescriptionItem.DispensedQuantity;
+                    if (item.Quantity > remainingPrescribed)
+                        throw new PharmacyOperationException(422, "DISPENSE_QUANTITY_EXCEEDED",
+                            $"Dispense quantity cannot exceed remaining prescribed quantity ({remainingPrescribed}) for {prescriptionItem.Medicine.Name}.",
+                            "dispense", dto.PrescriptionId);
 
-                    runningBalance -=
-                        issued;
+                    var inventory =
+                        await _context.Inventories.FirstOrDefaultAsync(x =>
+                            x.PharmacyId == pharmacyId &&
+                            x.BranchId == branchId &&
+                            x.MedicineId == prescriptionItem.MedicineId);
 
-                    _context.StockTransactions.Add(
-                        new StockTransaction
+                    if (inventory == null)
+                        throw new PharmacyOperationException(409, "INVENTORY_NOT_FOUND",
+                            $"Inventory not found for Medicine Id {prescriptionItem.MedicineId}.", "dispense", dto.PrescriptionId);
+
+                    var reservedForItem = Math.Min(prescriptionItem.ReservedQuantity, item.Quantity);
+                    if (reservedForItem > 0)
+                    {
+                        inventory.ReservedStock = Math.Max(0, inventory.ReservedStock - reservedForItem);
+                        inventory.AvailableStock += reservedForItem;
+                        prescriptionItem.ReservedQuantity -= reservedForItem;
+                    }
+
+                    if (inventory.AvailableStock < item.Quantity)
+                        throw new PharmacyOperationException(409, "INSUFFICIENT_AVAILABLE_STOCK",
+                            $"Insufficient available stock for {prescriptionItem.Medicine.Name}.", "dispense", dto.PrescriptionId);
+
+                    var today = DateTime.UtcNow.Date;
+
+                    var batches =
+                        await _context.MedicineBatches
+                            .Where(x =>
+                                x.InventoryId == inventory.Id &&
+                                x.RemainingQuantity > 0 &&
+                                !x.IsQuarantined &&
+                                !x.IsRecalled &&
+                                !x.Inventory.Medicine.IsRecalled &&
+                                x.ExpiryDate >= today)
+                            .OrderBy(x => x.ExpiryDate)
+                            .ThenBy(x => x.Id)
+                            .ToListAsync();
+
+                    if (batches.Sum(x => x.RemainingQuantity) < item.Quantity)
+                        throw new PharmacyOperationException(409, "INSUFFICIENT_USABLE_BATCH_STOCK",
+                            $"Insufficient usable batch stock for {prescriptionItem.Medicine.Name}.", "dispense", dto.PrescriptionId);
+
+                    var remainingToDispense = item.Quantity;
+                    var runningBalance = inventory.CurrentStock;
+
+                    foreach (var batch in batches)
+                    {
+                        if (remainingToDispense <= 0)
+                            break;
+
+                        var issued = Math.Min(batch.RemainingQuantity, remainingToDispense);
+                        batch.RemainingQuantity -= issued;
+                        remainingToDispense -= issued;
+                        runningBalance -= issued;
+
+                        _context.StockTransactions.Add(new StockTransaction
                         {
-                            PharmacyId =
-                                pharmacyId,
-
-                            BranchId =
-                                branchId,
-
-                            MedicineId =
-                                prescriptionItem.MedicineId,
-
-                            MedicineBatchId =
-                                batch.Id,
-
-                            TransactionType =
-                                "Dispense",
-
-                            Quantity =
-                                issued,
-
-                            BalanceStock =
-                                runningBalance,
-
-                            Remarks =
-                                $"Prescription #{prescription.Id}; Batch {batch.BatchNumber}",
-
-                            ReferenceType =
-                                "Prescription",
-
-                            ReferenceId =
-                                prescription.Id,
-
-                            CreatedByUserId =
-                                userId,
-
-                            TransactionDate =
-                                DateTime.UtcNow
+                            PharmacyId = pharmacyId,
+                            BranchId = branchId,
+                            MedicineId = prescriptionItem.MedicineId,
+                            MedicineBatchId = batch.Id,
+                            TransactionType = "Dispense",
+                            Quantity = issued,
+                            BalanceStock = runningBalance,
+                            Remarks = $"Prescription #{prescription.Id}; Batch {batch.BatchNumber}",
+                            ReferenceType = "Prescription",
+                            ReferenceId = prescription.Id,
+                            CreatedByUserId = userId,
+                            TransactionDate = DateTime.UtcNow
                         });
+                    }
+
+                    inventory.AvailableStock -= item.Quantity;
+                    inventory.CurrentStock -= item.Quantity;
+                    inventory.LastUpdated = DateTime.UtcNow;
+
+                    prescriptionItem.DispensedQuantity += item.Quantity;
+                    prescriptionItem.Status = prescriptionItem.DispensedQuantity >= prescriptionItem.Quantity
+                        ? "Dispensed" : "PartiallyDispensed";
                 }
 
-                inventory.AvailableStock -=
-                    item.Quantity;
+                prescription.Status =
+                    prescription.Medicines.All(x => x.Status == "Dispensed")
+                        ? Prescription.StatusDispensed
+                        : Prescription.StatusPartiallyDispensed;
 
-                inventory.CurrentStock -=
-                    item.Quantity;
+                if (normalizedKey != null)
+                {
+                    _context.PharmacyOperationIdempotencies.Add(new PharmacyOperationIdempotency
+                    {
+                        Operation = "dispense",
+                        PharmacyId = pharmacyId,
+                        BranchId = branchId,
+                        UserId = userId,
+                        TargetId = prescription.Id,
+                        IdempotencyKey = normalizedKey,
+                        RequestHash = canonicalRequestHash,
+                        ResultJson = JsonSerializer.Serialize(new { prescriptionId = prescription.Id, status = prescription.Status }),
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
 
-                inventory.LastUpdated =
-                    DateTime.UtcNow;
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
 
-                prescriptionItem.DispensedQuantity += item.Quantity;
-                prescriptionItem.Status = prescriptionItem.DispensedQuantity >= prescriptionItem.Quantity
-                    ? "Dispensed" : "PartiallyDispensed";
+                try
+                {
+                    await _realtime.PublishAsync(pharmacyId, branchId, "InventoryChanged", new { PrescriptionId = prescription.Id });
+                    await _realtime.PublishAsync(pharmacyId, branchId, "PrescriptionUpdated", new { PrescriptionId = prescription.Id, prescription.Status });
+                    await _realtime.PublishPharmacistDashboardChangedAsync(pharmacyId, branchId, new[] { "dispensing", "prescriptions", "inventory" });
+                }
+                catch (Exception rtEx)
+                {
+                    _logger.LogWarning(rtEx, "Post-commit realtime notification failed for PrescriptionId={PrescriptionId} CorrelationId={CorrelationId}",
+                        prescription.Id, correlationId);
+                }
+
+                return "Medicines dispensed successfully.";
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                await transaction.RollbackAsync();
+                await LogConcurrencyDiagnosticsAsync(ex, dto.PrescriptionId, pharmacyId, branchId, attempt, maxAttempts, correlationId);
+                _context.ChangeTracker.Clear();
+
+                if (attempt == maxAttempts)
+                {
+                    throw new PharmacyOperationException(
+                        409,
+                        "STOCK_CONCURRENCY_CONFLICT",
+                        "Inventory was updated by another operation. Retry this saved prescription.",
+                        "dispense",
+                        dto.PrescriptionId,
+                        retryable: true,
+                        committed: false,
+                        innerException: ex);
+                }
+            }
+            catch
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
+        }
+
+        throw new PharmacyOperationException(
+            409,
+            "STOCK_CONCURRENCY_CONFLICT",
+            "Inventory was updated by another operation. Retry this saved prescription.",
+            "dispense",
+            dto.PrescriptionId,
+            retryable: true,
+            committed: false);
+    }
+
+    private async Task LogConcurrencyDiagnosticsAsync(
+        DbUpdateConcurrencyException ex,
+        int prescriptionId,
+        int pharmacyId,
+        int branchId,
+        int attempt,
+        int maxAttempts,
+        string? correlationId)
+    {
+        foreach (var entry in ex.Entries)
+        {
+            var entityType = entry.Metadata.ClrType.Name;
+            var keyValues = string.Join(",", entry.Properties.Where(p => p.Metadata.IsPrimaryKey()).Select(p => $"{p.Metadata.Name}={p.CurrentValue}"));
+            var origToken = entry.Property("RowVersion").OriginalValue;
+            var currToken = entry.Property("RowVersion").CurrentValue;
+            string dbTokenState = "unknown";
+
+            try
+            {
+                if (entry.Entity is Inventory inv)
+                {
+                    var dbRow = await _context.Inventories.AsNoTracking()
+                        .Where(x => x.Id == inv.Id)
+                        .Select(x => (DateTime?)x.RowVersion)
+                        .FirstOrDefaultAsync();
+                    dbTokenState = dbRow.HasValue ? dbRow.Value.ToString("O") : "DELETED";
+                }
+                else if (entry.Entity is MedicineBatch batch)
+                {
+                    var dbRow = await _context.MedicineBatches.AsNoTracking()
+                        .Where(x => x.Id == batch.Id)
+                        .Select(x => (DateTime?)x.RowVersion)
+                        .FirstOrDefaultAsync();
+                    dbTokenState = dbRow.HasValue ? dbRow.Value.ToString("O") : "DELETED";
+                }
+            }
+            catch
+            {
+                dbTokenState = "read_failed";
             }
 
-            prescription.Status =
-                prescription.Medicines
-                    .All(x => x.Status == "Dispensed")
-                    ? Prescription.StatusDispensed
-                    : Prescription.StatusPartiallyDispensed;
-
-            await _context.SaveChangesAsync();
-
-            await transaction.CommitAsync();
-            await _realtime.PublishAsync(
-                pharmacyId,
-                branchId,
-                "InventoryChanged",
-                new { PrescriptionId = prescription.Id });
-
-            await _realtime.PublishAsync(
-                pharmacyId,
-                branchId,
-                "PrescriptionUpdated",
-                new { PrescriptionId = prescription.Id, prescription.Status });
-
-            await _realtime.PublishPharmacistDashboardChangedAsync(
-                pharmacyId,
-                branchId,
-                new[] { "dispensing", "prescriptions", "inventory" });
-
-            return "Medicines dispensed successfully.";
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            await transaction.RollbackAsync();
-            throw new InvalidOperationException("Stock changed while this prescription was being dispensed. Refresh inventory and retry.");
-        }
-        catch
-        {
-            await transaction.RollbackAsync();
-            throw;
+            _logger.LogWarning(
+                "Dispense concurrency conflict attempt={Attempt}/{MaxAttempts} correlationId={CorrelationId} pharmacy={PharmacyId} branch={BranchId} rx={PrescriptionId} entity={EntityType} key={Key} originalToken={OriginalToken} currentToken={CurrentToken} dbToken={DbToken}",
+                attempt, maxAttempts, correlationId, pharmacyId, branchId, prescriptionId, entityType, keyValues, origToken, currToken, dbTokenState);
         }
     }
+
+    private static string ComputeHash(string raw) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
 
     // =====================================================
     // PENDING PRESCRIPTIONS
@@ -534,7 +593,9 @@ public class PharmacyService : IPharmacyService
     public async Task<int> GenerateBillAsync(
         GeneratePharmacyBillDto dto,
         int pharmacyId,
-        int branchId)
+        int branchId,
+        string? idempotencyKey = null,
+        int? userId = null)
     {
         var scopedBranch =
             await GetActiveBranchAsync(
@@ -543,14 +604,36 @@ public class PharmacyService : IPharmacyService
 
         if (dto.PrescriptionId <= 0)
         {
-            throw new Exception(
-                "A valid prescription is required.");
+            throw new PharmacyOperationException(
+                400, "INVALID_BILL_REQUEST", "A valid prescription is required.", "generate-bill", dto.PrescriptionId);
         }
 
         if (dto.Discount < 0)
         {
-            throw new Exception(
-                "Discount cannot be negative.");
+            throw new PharmacyOperationException(
+                422, "INVALID_DISCOUNT", "Discount cannot be negative.", "generate-bill", dto.PrescriptionId);
+        }
+
+        var normalizedKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
+        if (normalizedKey != null && normalizedKey.Length > 100)
+            throw new PharmacyOperationException(400, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must be at most 100 characters.", "generate-bill", dto.PrescriptionId);
+
+        var actorUserId = userId ?? 0;
+        var canonicalHash = ComputeHash($"{dto.PrescriptionId}:{dto.Discount:0.00}");
+        if (normalizedKey != null)
+        {
+            var existingIdem = await _context.PharmacyOperationIdempotencies.AsNoTracking()
+                .FirstOrDefaultAsync(x =>
+                    x.Operation == "generate-bill" && x.PharmacyId == pharmacyId && x.BranchId == branchId &&
+                    x.UserId == actorUserId && x.IdempotencyKey == normalizedKey);
+            if (existingIdem != null)
+            {
+                if (!string.Equals(existingIdem.RequestHash, canonicalHash, StringComparison.Ordinal))
+                    throw new PharmacyOperationException(409, "IDEMPOTENCY_KEY_REUSED",
+                        "Idempotency-Key was already used with different bill parameters.", "generate-bill", dto.PrescriptionId);
+                using var doc = JsonDocument.Parse(existingIdem.ResultJson);
+                return doc.RootElement.GetProperty("billId").GetInt32();
+            }
         }
 
         await using var transaction =
@@ -559,6 +642,32 @@ public class PharmacyService : IPharmacyService
 
         try
         {
+            var existingActiveBillId = await _context.PharmacyBills.AsNoTracking()
+                .Where(b => b.PharmacyId == pharmacyId && b.BranchId == branchId &&
+                            b.PrescriptionId == dto.PrescriptionId && b.PaymentStatus != "Cancelled")
+                .Select(b => (int?)b.Id)
+                .FirstOrDefaultAsync();
+            if (existingActiveBillId.HasValue)
+            {
+                if (normalizedKey != null)
+                {
+                    _context.PharmacyOperationIdempotencies.Add(new PharmacyOperationIdempotency
+                    {
+                        Operation = "generate-bill",
+                        PharmacyId = pharmacyId,
+                        BranchId = branchId,
+                        UserId = actorUserId,
+                        TargetId = dto.PrescriptionId,
+                        IdempotencyKey = normalizedKey,
+                        RequestHash = canonicalHash,
+                        ResultJson = JsonSerializer.Serialize(new { billId = existingActiveBillId.Value }),
+                        CreatedAt = DateTime.UtcNow
+                    });
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                }
+                return existingActiveBillId.Value;
+            }
             var prescription =
                 await _context.Prescriptions
                     .Include(x =>
@@ -710,14 +819,39 @@ public class PharmacyService : IPharmacyService
 
             await _context.SaveChangesAsync();
 
+            if (normalizedKey != null)
+            {
+                _context.PharmacyOperationIdempotencies.Add(new PharmacyOperationIdempotency
+                {
+                    Operation = "generate-bill",
+                    PharmacyId = pharmacyId,
+                    BranchId = branchId,
+                    UserId = actorUserId,
+                    TargetId = dto.PrescriptionId,
+                    IdempotencyKey = normalizedKey,
+                    RequestHash = canonicalHash,
+                    ResultJson = JsonSerializer.Serialize(new { billId = bill.Id }),
+                    CreatedAt = DateTime.UtcNow
+                });
+                await _context.SaveChangesAsync();
+            }
+
             await transaction.CommitAsync();
 
             return bill.Id;
         }
-        catch (DbUpdateConcurrencyException)
+        catch (DbUpdateConcurrencyException ex)
         {
             await transaction.RollbackAsync();
-            throw new InvalidOperationException("Stock changed while this prescription was being dispensed. Refresh inventory and retry.");
+            throw new PharmacyOperationException(
+                409,
+                "BILL_CONCURRENCY_CONFLICT",
+                "Bill state changed while generating the bill. Refresh and retry.",
+                "generate-bill",
+                dto.PrescriptionId,
+                retryable: true,
+                committed: false,
+                innerException: ex);
         }
         catch
         {
@@ -864,10 +998,18 @@ public class PharmacyService : IPharmacyService
             return
                 "Payment completed successfully.";
         }
-        catch (DbUpdateConcurrencyException)
+        catch (DbUpdateConcurrencyException ex)
         {
             await transaction.RollbackAsync();
-            throw new InvalidOperationException("Stock changed while this prescription was being dispensed. Refresh inventory and retry.");
+            throw new PharmacyOperationException(
+                409,
+                "PAYMENT_CONCURRENCY_CONFLICT",
+                "Bill payment state changed concurrently. Refresh bill status and retry.",
+                "payment",
+                null,
+                retryable: true,
+                committed: false,
+                innerException: ex);
         }
         catch
         {

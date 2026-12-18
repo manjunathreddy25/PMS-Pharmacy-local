@@ -354,13 +354,16 @@ public class PharmacyController : PharmacyApiControllerBase
 
         try
         {
+            var idempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault();
             var result =
                 await _pharmacyService
                     .DispensePrescriptionAsync(
                         dto,
                         PharmacyId,
                         BranchId,
-                        UserId);
+                        UserId,
+                        idempotencyKey,
+                        HttpContext.TraceIdentifier);
 
             return Ok(new
             {
@@ -368,12 +371,27 @@ public class PharmacyController : PharmacyApiControllerBase
                 Message = result
             });
         }
+        catch (PharmacyOperationException ex)
+        {
+            return StatusCode(ex.HttpStatus, new
+            {
+                success = false,
+                code = ex.Code,
+                message = ex.Message,
+                operation = ex.Operation,
+                prescriptionId = ex.PrescriptionId,
+                retryable = ex.Retryable,
+                committed = ex.Committed,
+                correlationId = HttpContext.TraceIdentifier
+            });
+        }
         catch (Exception ex)
         {
             return BadRequest(new
             {
                 Success = false,
-                Message = ex.Message
+                Message = ex.Message,
+                correlationId = HttpContext.TraceIdentifier
             });
         }
     }
@@ -697,12 +715,15 @@ public class PharmacyController : PharmacyApiControllerBase
 
         try
         {
+            var idempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault();
             var billId =
                 await _pharmacyService
                     .GenerateBillAsync(
                         dto,
                         PharmacyId,
-                        BranchId);
+                        BranchId,
+                        idempotencyKey,
+                        UserId);
 
             return Ok(new
             {
@@ -715,12 +736,27 @@ public class PharmacyController : PharmacyApiControllerBase
                     "Bill generated successfully."
             });
         }
+        catch (PharmacyOperationException ex)
+        {
+            return StatusCode(ex.HttpStatus, new
+            {
+                success = false,
+                code = ex.Code,
+                message = ex.Message,
+                operation = ex.Operation,
+                prescriptionId = ex.PrescriptionId,
+                retryable = ex.Retryable,
+                committed = ex.Committed,
+                correlationId = HttpContext.TraceIdentifier
+            });
+        }
         catch (Exception ex)
         {
             return BadRequest(new
             {
                 Success = false,
-                Message = ex.Message
+                Message = ex.Message,
+                correlationId = HttpContext.TraceIdentifier
             });
         }
     }
@@ -760,12 +796,27 @@ public class PharmacyController : PharmacyApiControllerBase
                 Message = result
             });
         }
+        catch (PharmacyOperationException ex)
+        {
+            return StatusCode(ex.HttpStatus, new
+            {
+                success = false,
+                code = ex.Code,
+                message = ex.Message,
+                operation = ex.Operation,
+                prescriptionId = ex.PrescriptionId,
+                retryable = ex.Retryable,
+                committed = ex.Committed,
+                correlationId = HttpContext.TraceIdentifier
+            });
+        }
         catch (Exception ex)
         {
             return BadRequest(new
             {
                 Success = false,
-                Message = ex.Message
+                Message = ex.Message,
+                correlationId = HttpContext.TraceIdentifier
             });
         }
     }
@@ -840,6 +891,8 @@ public class PharmacyController : PharmacyApiControllerBase
         [FromQuery] DateTime? date = null,
         CancellationToken cancellationToken = default)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        Response.Headers["Pragma"] = "no-cache";
         var permissionError =
             await CheckPermission(
                 "Reports",
@@ -1463,7 +1516,7 @@ public class PharmacyController : PharmacyApiControllerBase
 
         var duplicate =
             await _db.Branches.AnyAsync(x =>
-                x.Id != id &&
+                x.Id != branch.Id &&
                 x.PharmacyId == PharmacyId &&
                 x.Name.ToLower() == normalizedName);
 

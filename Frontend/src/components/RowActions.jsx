@@ -10,17 +10,18 @@ function RowActionIcon({ name }) {
   return <svg viewBox="0 0 24 24" aria-hidden="true">{paths[name]}</svg>
 }
 
-function RowActionButton({ type, label, onClick, disabled }) {
-  return <button type="button" className={`row-action-button ${type}`} aria-label={label} title={label} onClick={onClick} disabled={disabled || !onClick}><RowActionIcon name={type} /></button>
+function RowActionButton({ type, label, onClick, disabled, stateClass = '' }) {
+  return <button type="button" className={`row-action-button ${type}${stateClass}`} aria-label={label} title={label} onClick={onClick} disabled={disabled || !onClick}><RowActionIcon name={type} /></button>
 }
 
 export default function RowActions({ itemName = 'record', isActive = true, onView, onEdit, onStatus, onDelete, statusDisabled = false }) {
   const statusLabel = isActive ? `Deactivate ${itemName}` : `Activate ${itemName}`
+  const statusClass = isActive ? ' is-active' : ' is-inactive'
   return (
     <span className="row-actions" aria-label="Row actions">
       {onView ? <RowActionButton type="view" label={`View ${itemName}`} onClick={onView} /> : null}
       {onEdit ? <RowActionButton type="edit" label={`Edit ${itemName}`} onClick={onEdit} /> : null}
-      {onStatus ? <RowActionButton type="status" label={statusLabel} onClick={onStatus} disabled={statusDisabled} /> : null}
+      {onStatus ? <RowActionButton type="status" stateClass={statusClass} label={statusLabel} onClick={onStatus} disabled={statusDisabled} /> : null}
       {onDelete ? <RowActionButton type="delete" label={`Delete ${itemName}`} onClick={onDelete} /> : null}
     </span>
   )

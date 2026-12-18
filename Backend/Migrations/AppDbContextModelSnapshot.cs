@@ -2216,6 +2216,59 @@ namespace AuthDemo.Migrations
                     b.ToTable("PharmacyNotificationUserStates", (string)null);
                 });
 
+            modelBuilder.Entity("AuthDemo.Models.PharmacyOperationIdempotency", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("BranchId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.Property<int>("PharmacyId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<string>("ResultJson")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("varchar(2000)");
+
+                    b.Property<int>("TargetId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Operation", "TargetId");
+
+                    b.HasIndex("Operation", "PharmacyId", "BranchId", "UserId", "IdempotencyKey")
+                        .IsUnique();
+
+                    b.ToTable("PharmacyOperationIdempotencies");
+                });
+
             modelBuilder.Entity("AuthDemo.Models.PharmacyPatientReturnRequest", b =>
                 {
                     b.Property<int>("Id")

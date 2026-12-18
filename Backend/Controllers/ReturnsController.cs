@@ -2,6 +2,7 @@ using AuthDemo.Data;
 using AuthDemo.DTOs;
 using AuthDemo.Helpers;
 using AuthDemo.Models;
+using AuthDemo.Services;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -16,13 +17,16 @@ public class ReturnsController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly ReturnBillEligibilityService _eligibility;
 
     public ReturnsController(
         AppDbContext db,
-        PharmacyPermissionChecker permissionChecker)
+        PharmacyPermissionChecker permissionChecker,
+        ReturnBillEligibilityService eligibility)
     {
         _db = db;
         _permissionChecker = permissionChecker;
+        _eligibility = eligibility;
     }
 
     // =====================================================
@@ -323,6 +327,30 @@ public class ReturnsController : PharmacyApiControllerBase
                     Success = false,
                     Message =
                         "BillId is required for a patient return."
+                });
+            }
+
+            var elig = await _eligibility.EvaluateAsync(PharmacyId, BranchId, dto.BillId.Value);
+            if (!elig.Found)
+            {
+                return BadRequest(new
+                {
+                    Success = false,
+                    Code = "BILL_NOT_FOUND",
+                    Message = "Pharmacy bill was not found."
+                });
+            }
+            if (!elig.ReturnEligible)
+            {
+                return Conflict(new
+                {
+                    success = false,
+                    code = elig.IneligibilityCode ?? "BILL_NOT_SETTLED",
+                    message = elig.Message ?? "Settle the purchase bill before returning or restocking medicines.",
+                    billId = dto.BillId.Value,
+                    paymentStatus = elig.PaymentStatus,
+                    outstandingAmount = elig.OutstandingAmount,
+                    correlationId = HttpContext.TraceIdentifier
                 });
             }
 
@@ -903,6 +931,21 @@ public class ReturnsController : PharmacyApiControllerBase
                 });
             }
 
+            var parentRequestId = await _db.PharmacyPatientReturnRequestLines.AsNoTracking()
+                .Where(l => l.PharmacyReturnId == item.Id)
+                .Select(l => (int?)l.RequestId)
+                .FirstOrDefaultAsync();
+            if (parentRequestId.HasValue)
+            {
+                return Conflict(new
+                {
+                    success = false,
+                    code = "USE_REQUEST_APPROVAL",
+                    requestId = parentRequestId.Value,
+                    message = $"This return line belongs to return request #{parentRequestId.Value}. Approve the full request instead."
+                });
+            }
+
             if (item.Status != "Pending")
             {
                 return BadRequest(new
@@ -911,6 +954,24 @@ public class ReturnsController : PharmacyApiControllerBase
                     Message =
                         "Only pending returns can be approved."
                 });
+            }
+
+            if (item.ReturnType == "Patient" && item.PharmacyBillId.HasValue)
+            {
+                var elig = await _eligibility.EvaluateAsync(PharmacyId, BranchId, item.PharmacyBillId.Value);
+                if (!elig.Found || !elig.ReturnEligible)
+                {
+                    return Conflict(new
+                    {
+                        success = false,
+                        code = elig.IneligibilityCode ?? "BILL_NOT_SETTLED",
+                        message = elig.Message ?? "Settle the purchase bill before returning or restocking medicines.",
+                        billId = item.PharmacyBillId.Value,
+                        paymentStatus = elig.PaymentStatus,
+                        outstandingAmount = elig.OutstandingAmount,
+                        correlationId = HttpContext.TraceIdentifier
+                    });
+                }
             }
 
             var inventory =
@@ -1178,6 +1239,21 @@ public class ReturnsController : PharmacyApiControllerBase
                 Success = false,
                 Message =
                     "Return was not found."
+            });
+        }
+
+        var parentRequestId = await _db.PharmacyPatientReturnRequestLines.AsNoTracking()
+            .Where(l => l.PharmacyReturnId == item.Id)
+            .Select(l => (int?)l.RequestId)
+            .FirstOrDefaultAsync();
+        if (parentRequestId.HasValue)
+        {
+            return Conflict(new
+            {
+                success = false,
+                code = "USE_REQUEST_APPROVAL",
+                requestId = parentRequestId.Value,
+                message = $"This return line belongs to return request #{parentRequestId.Value}. Cancel the full request instead."
             });
         }
 

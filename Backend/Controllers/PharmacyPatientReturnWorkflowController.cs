@@ -1,7 +1,11 @@
 using System.ComponentModel.DataAnnotations;
 using System.Data;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using AuthDemo.Data;
 using AuthDemo.Models;
+using AuthDemo.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -37,7 +41,21 @@ public sealed class PatientReturnedMedicineDto
 public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
-    public PharmacyPatientReturnWorkflowController(AppDbContext db) => _db = db;
+    private readonly IPharmacyRealtimeNotifier _realtime;
+    private readonly ReturnBillEligibilityService _eligibility;
+    private readonly ILogger<PharmacyPatientReturnWorkflowController> _logger;
+
+    public PharmacyPatientReturnWorkflowController(
+        AppDbContext db,
+        IPharmacyRealtimeNotifier realtime,
+        ReturnBillEligibilityService eligibility,
+        ILogger<PharmacyPatientReturnWorkflowController> logger)
+    {
+        _db = db;
+        _realtime = realtime;
+        _eligibility = eligibility;
+        _logger = logger;
+    }
 
     private async Task<IActionResult?> Permit(string action)
     {
@@ -158,10 +176,38 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
     [HttpGet("bills/{billId:int}/items")]
     public async Task<IActionResult> BillItems(int billId, [FromQuery] int? branchId = null, [FromQuery] string? q = null)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
         var error = await Permit("View");
         if (error != null) return error;
         var scope = await ResolveBranch(branchId, true);
         if (scope.error != null) return scope.error;
+        var elig = await _eligibility.EvaluateAsync(PharmacyId, scope.branchId!.Value, billId);
+        if (!elig.Found) return NotFound(new { success = false, code = "BILL_NOT_FOUND", message = "Bill not found in this branch.", correlationId = HttpContext.TraceIdentifier });
+        if (!elig.ReturnEligible)
+        {
+            return Conflict(new
+            {
+                success = false,
+                code = elig.IneligibilityCode ?? "BILL_NOT_SETTLED",
+                message = elig.Message ?? "Settle the purchase bill before returning or restocking medicines.",
+                billId,
+                paymentStatus = elig.PaymentStatus,
+                outstandingAmount = elig.OutstandingAmount,
+                correlationId = HttpContext.TraceIdentifier,
+                data = new
+                {
+                    billId,
+                    paymentStatus = elig.PaymentStatus,
+                    isFullySettled = elig.IsFullySettled,
+                    returnEligible = false,
+                    grandTotal = elig.GrandTotal,
+                    confirmedPaidAmount = elig.ConfirmedPaidAmount,
+                    outstandingAmount = elig.OutstandingAmount,
+                    ineligibilityCode = elig.IneligibilityCode ?? "BILL_NOT_SETTLED"
+                }
+            });
+        }
         var bill = await _db.PharmacyBills.AsNoTracking()
             .Where(x => x.Id == billId && x.PharmacyId == PharmacyId && x.BranchId == scope.branchId)
             .Select(x => new { x.Id, x.PatientId, x.GrandTotal, x.PaymentStatus }).SingleOrDefaultAsync();
@@ -230,6 +276,21 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
 
         // Serializability prevents parallel patient returns from exceeding the sold quantity.
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        var elig = await _eligibility.EvaluateAsync(PharmacyId, branch, dto.BillId);
+        if (!elig.Found) return NotFound(new { success = false, code = "BILL_NOT_FOUND", message = "Original bill not found in this branch.", correlationId = HttpContext.TraceIdentifier });
+        if (!elig.ReturnEligible)
+        {
+            return Conflict(new
+            {
+                success = false,
+                code = elig.IneligibilityCode ?? "BILL_NOT_SETTLED",
+                message = elig.Message ?? "Settle the purchase bill before returning or restocking medicines.",
+                billId = dto.BillId,
+                paymentStatus = elig.PaymentStatus,
+                outstandingAmount = elig.OutstandingAmount,
+                correlationId = HttpContext.TraceIdentifier
+            });
+        }
         var bill = await _db.PharmacyBills.AsNoTracking().Where(x =>
             x.Id == dto.BillId && x.PharmacyId == PharmacyId && x.BranchId == branch)
             .Select(x => new { x.Id, x.PatientId }).FirstOrDefaultAsync();
@@ -261,8 +322,9 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
                     x.MedicineId == line.MedicineId && x.Status != "Cancelled")
                 .SumAsync(x => (int?)x.Quantity) ?? 0;
             if (returned + line.Quantity > sold)
-                return BadRequest(new { success = false, message = $"Return quantity exceeds sold quantity for {medicine.Name}.",
-                    soldQuantity = sold, alreadyReturned = returned });
+                return Conflict(new { success = false, code = "RETURN_QUANTITY_EXCEEDED",
+                    message = $"Return quantity exceeds sold quantity for {medicine.Name}.",
+                    soldQuantity = sold, alreadyReturned = returned, correlationId = HttpContext.TraceIdentifier });
             var batch = await _db.MedicineBatches.AsNoTracking().FirstOrDefaultAsync(x =>
                 x.Inventory.PharmacyId == PharmacyId && x.Inventory.BranchId == branch &&
                 x.Inventory.MedicineId == line.MedicineId && x.BatchNumber == line.OriginalBatch.Trim());
@@ -293,6 +355,8 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
         {
             success = true, message = "Return request submitted for approval; stock is unchanged.",
             data = new { requestId = request.Id, billId = dto.BillId, status = "Pending",
+                stockUpdated = false,
+                returnIds = request.Lines.Select(l => l.PharmacyReturn.Id).ToArray(),
                 totalMedicines = request.Lines.Count,
                 totalQuantity = dto.Medicines.Sum(x => x.Quantity), refundApplied = false }
         });
@@ -355,6 +419,8 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
     [HttpGet("history/{requestId:int}")]
     public async Task<IActionResult> HistoryDetail(int requestId)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
         var error = await Permit("View");
         if (error != null) return error;
         var request = await _db.PharmacyPatientReturnRequests.AsNoTracking()
@@ -373,10 +439,14 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
         var lines = await _db.PharmacyPatientReturnRequestLines.AsNoTracking()
             .Where(x => x.RequestId == requestId)
             .Select(x => new { returnId = x.PharmacyReturnId, medicineId = x.PharmacyReturn.MedicineId,
+                batchId = x.PharmacyReturn.MedicineBatchId,
                 medicine = _db.Medicines.Where(m => m.Id == x.PharmacyReturn.MedicineId).Select(m => m.Name).FirstOrDefault(),
                 x.OriginalBatchNumber, x.Condition,
                 quantity = x.PharmacyReturn.Quantity, status = x.PharmacyReturn.Status,
-                disposition = x.PharmacyReturn.Disposition }).ToListAsync();
+                disposition = x.PharmacyReturn.Disposition,
+                restockLedgerIds = _db.StockTransactions
+                    .Where(t => t.ReferenceType == "PharmacyReturn" && t.ReferenceId == x.PharmacyReturnId && t.TransactionType == "PatientReturnRestock")
+                    .Select(t => t.Id).ToList() }).ToListAsync();
         return Ok(new { success = true, data = new { requestId = request.Id,
             billId = request.PharmacyBillId, branchId = pub.Value, patient = request.PatientName,
             request.Reason, request.Notes, request.VerifiedForRestocking, request.CreatedAt,
@@ -390,70 +460,329 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
     [Authorize(Roles = "PharmacyAdmin")]
     public async Task<IActionResult> ApproveRequest(int requestId)
     {
+        var correlationId = HttpContext.TraceIdentifier;
         var error = await Permit("Edit");
         if (error != null) return error;
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        var request = await _db.PharmacyPatientReturnRequests.Include(x => x.Lines)
-            .ThenInclude(x => x.PharmacyReturn)
-            .FirstOrDefaultAsync(x => x.Id == requestId && x.PharmacyId == PharmacyId);
-        if (request == null) return NotFound(new { success = false, message = "Return request not found." });
-        if (request.Lines.Count == 0 || request.Lines.Any(x => x.PharmacyReturn.Status != "Pending"))
-            return Conflict(new { success = false, message = "Only fully pending return requests can be approved." });
+
+        var idempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault()?.Trim();
+        if (!string.IsNullOrEmpty(idempotencyKey) && idempotencyKey.Length > 100)
+            return BadRequest(new { success = false, code = "INVALID_IDEMPOTENCY_KEY", message = "Idempotency-Key must be at most 100 characters.", requestId, correlationId });
+
+        var scope = await ResolveBranch(null, false);
+        if (scope.error != null) return scope.error;
+
+        if (!string.IsNullOrEmpty(idempotencyKey))
+        {
+            var existingIdem = await _db.PharmacyOperationIdempotencies.AsNoTracking()
+                .FirstOrDefaultAsync(x =>
+                    x.Operation == "return-approve" && x.PharmacyId == PharmacyId &&
+                    x.UserId == UserId && x.IdempotencyKey == idempotencyKey);
+            if (existingIdem != null)
+            {
+                if (existingIdem.TargetId != requestId)
+                    return Conflict(new { success = false, code = "IDEMPOTENCY_KEY_REUSED",
+                        message = "Idempotency-Key was already used for another return request.", requestId, correlationId });
+                var replayReq = await _db.PharmacyPatientReturnRequests.AsNoTracking()
+                    .Include(x => x.Lines).ThenInclude(x => x.PharmacyReturn)
+                    .FirstOrDefaultAsync(x => x.Id == requestId && x.PharmacyId == PharmacyId);
+                if (replayReq != null)
+                    return Ok(await BuildApprovalResponseAsync(replayReq));
+            }
+        }
+
+        const int maxAttempts = 3;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            try
+            {
+                var request = await _db.PharmacyPatientReturnRequests.Include(x => x.Lines)
+                    .ThenInclude(x => x.PharmacyReturn)
+                    .FirstOrDefaultAsync(x => x.Id == requestId && x.PharmacyId == PharmacyId);
+                if (request == null)
+                    return NotFound(new { success = false, code = "RETURN_REQUEST_NOT_FOUND", message = "Return request not found.", requestId, correlationId });
+
+                if (scope.branchId.HasValue && request.BranchId != scope.branchId.Value)
+                    return StatusCode(403, new { success = false, code = "BRANCH_FORBIDDEN", message = "Request is outside your branch.", requestId, correlationId });
+
+                if (request.Lines.Count == 0)
+                    return Conflict(new { success = false, code = "RETURN_REQUEST_EMPTY", message = "Return request has no lines.", requestId, correlationId });
+
+                if (request.Lines.All(x => x.PharmacyReturn.Status == "Cancelled"))
+                    return Conflict(new { success = false, code = "RETURN_ALREADY_CANCELLED", message = "Return request has already been cancelled.", requestId, retryable = false, committed = false, correlationId });
+
+                if (request.Lines.All(x => x.PharmacyReturn.Status == "Approved"))
+                {
+                    await tx.CommitAsync();
+                    return Ok(await BuildApprovalResponseAsync(request));
+                }
+
+                if (request.Lines.Any(x => x.PharmacyReturn.Status != "Pending"))
+                    return Conflict(new { success = false, code = "RETURN_INVALID_STATE", message = "Only pending return requests can be approved.", requestId, retryable = false, committed = false, correlationId });
+
+                var elig = await _eligibility.EvaluateAsync(PharmacyId, request.BranchId, request.PharmacyBillId);
+                if (!elig.Found || !elig.ReturnEligible)
+                {
+                    return Conflict(new
+                    {
+                        success = false,
+                        code = elig.IneligibilityCode ?? "BILL_NOT_SETTLED",
+                        message = elig.Message ?? "Settle the purchase bill before returning or restocking medicines.",
+                        requestId,
+                        billId = request.PharmacyBillId,
+                        paymentStatus = elig.PaymentStatus,
+                        outstandingAmount = elig.OutstandingAmount,
+                        retryable = false,
+                        committed = false,
+                        correlationId
+                    });
+                }
+
+                var lineResults = new List<object>();
+                bool anyRestocked = false;
+
+                foreach (var line in request.Lines)
+                {
+                    var item = line.PharmacyReturn;
+                    if (line.Condition == "EligibleForRestocking")
+                    {
+                        var inventory = await _db.Inventories.FirstOrDefaultAsync(x =>
+                            x.PharmacyId == PharmacyId && x.BranchId == request.BranchId && x.MedicineId == item.MedicineId);
+                        if (inventory == null || !item.MedicineBatchId.HasValue)
+                            return Conflict(new { success = false, code = "RETURN_BATCH_NOT_ELIGIBLE",
+                                message = "Inventory or batch missing; nothing changed.", requestId, retryable = false, committed = false, correlationId });
+                        var batch = await _db.MedicineBatches.FirstOrDefaultAsync(x =>
+                            x.Id == item.MedicineBatchId.Value && x.InventoryId == inventory.Id);
+                        var medicineIsRecalled = await _db.Medicines.AsNoTracking()
+                            .AnyAsync(x => x.Id == item.MedicineId && x.IsRecalled);
+                        if (batch == null || batch.ExpiryDate.Date < DateTime.UtcNow.Date ||
+                            batch.IsQuarantined || batch.IsRecalled || medicineIsRecalled)
+                            return Conflict(new { success = false, code = "RETURN_BATCH_NOT_ELIGIBLE",
+                                message = "A return batch is no longer eligible for restocking.", requestId, retryable = false, committed = false, correlationId });
+
+                        inventory.CurrentStock += item.Quantity;
+                        inventory.AvailableStock += item.Quantity;
+                        inventory.LastUpdated = DateTime.UtcNow;
+                        batch.RemainingQuantity += item.Quantity;
+
+                        _db.StockTransactions.Add(new StockTransaction
+                        {
+                            PharmacyId = PharmacyId, BranchId = request.BranchId,
+                            MedicineId = item.MedicineId, MedicineBatchId = batch.Id,
+                            TransactionType = "PatientReturnRestock", Quantity = item.Quantity,
+                            BalanceStock = inventory.CurrentStock, Remarks = request.Reason,
+                            ReferenceType = "PharmacyReturn", ReferenceId = item.Id,
+                            CreatedByUserId = UserId, TransactionDate = DateTime.UtcNow
+                        });
+
+                        anyRestocked = true;
+                        lineResults.Add(new
+                        {
+                            returnId = item.Id,
+                            medicineId = item.MedicineId,
+                            batchId = batch.Id,
+                            returnedQuantity = item.Quantity,
+                            restockedQuantity = item.Quantity,
+                            disposition = "Restock",
+                            inventory = new
+                            {
+                                currentStock = inventory.CurrentStock,
+                                availableStock = inventory.AvailableStock,
+                                reservedStock = inventory.ReservedStock
+                            },
+                            batchRemainingQuantity = batch.RemainingQuantity
+                        });
+                    }
+                    else
+                    {
+                        lineResults.Add(new
+                        {
+                            returnId = item.Id,
+                            medicineId = item.MedicineId,
+                            batchId = item.MedicineBatchId,
+                            returnedQuantity = item.Quantity,
+                            restockedQuantity = 0,
+                            disposition = item.Disposition,
+                            reason = $"Condition '{line.Condition}' is not eligible for saleable restocking."
+                        });
+                    }
+                    item.Status = "Approved";
+                }
+
+                if (!string.IsNullOrEmpty(idempotencyKey))
+                {
+                    _db.PharmacyOperationIdempotencies.Add(new PharmacyOperationIdempotency
+                    {
+                        Operation = "return-approve",
+                        PharmacyId = PharmacyId,
+                        BranchId = request.BranchId,
+                        UserId = UserId,
+                        TargetId = requestId,
+                        IdempotencyKey = idempotencyKey,
+                        RequestHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"return-approve:{requestId}"))),
+                        ResultJson = JsonSerializer.Serialize(new { requestId, status = "Approved", stockUpdated = anyRestocked }),
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
+
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+
+                try
+                {
+                    await _realtime.PublishAsync(PharmacyId, request.BranchId, "InventoryChanged", new { ReturnRequestId = requestId });
+                    await _realtime.PublishPharmacistDashboardChangedAsync(PharmacyId, request.BranchId, new[] { "inventory", "returns" });
+                }
+                catch (Exception rtEx)
+                {
+                    _logger.LogWarning(rtEx, "Post-commit realtime notification failed for ReturnRequestId={RequestId} CorrelationId={CorrelationId}", requestId, correlationId);
+                }
+
+                Response.Headers.CacheControl = "no-store, private";
+                return Ok(new
+                {
+                    success = true,
+                    message = anyRestocked
+                        ? "Return approved. Eligible medicines were restocked."
+                        : "Return approved. Quarantined/ineligible medicines were not restocked.",
+                    data = new
+                    {
+                        requestId,
+                        status = "Approved",
+                        stockUpdated = anyRestocked,
+                        refundApplied = false,
+                        lines = lineResults
+                    }
+                });
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogWarning(ex, "Return approval concurrency conflict attempt={Attempt}/{MaxAttempts} RequestId={RequestId} CorrelationId={CorrelationId}",
+                    attempt, maxAttempts, requestId, correlationId);
+                _db.ChangeTracker.Clear();
+
+                if (attempt == maxAttempts)
+                {
+                    return Conflict(new
+                    {
+                        success = false,
+                        code = "RETURN_STOCK_CONCURRENCY_CONFLICT",
+                        message = "Inventory or batch was updated by another operation. Retry approval.",
+                        requestId,
+                        retryable = true,
+                        committed = false,
+                        correlationId
+                    });
+                }
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
+        }
+
+        return Conflict(new
+        {
+            success = false,
+            code = "RETURN_STOCK_CONCURRENCY_CONFLICT",
+            message = "Inventory or batch was updated by another operation. Retry approval.",
+            requestId,
+            retryable = true,
+            committed = false,
+            correlationId
+        });
+    }
+
+    private async Task<object> BuildApprovalResponseAsync(PharmacyPatientReturnRequest request)
+    {
+        var lineResults = new List<object>();
+        bool anyRestocked = false;
         foreach (var line in request.Lines)
         {
             var item = line.PharmacyReturn;
-            if (line.Condition == "EligibleForRestocking")
+            var isRestock = line.Condition == "EligibleForRestocking" && item.Disposition == "Restock";
+            if (isRestock)
             {
-                var inventory = await _db.Inventories.FirstOrDefaultAsync(x =>
-                    x.PharmacyId == PharmacyId && x.BranchId == request.BranchId && x.MedicineId == item.MedicineId);
-                if (inventory == null || !item.MedicineBatchId.HasValue)
-                    return Conflict(new { success = false, message = "Inventory or batch missing; nothing changed." });
-                var batch = await _db.MedicineBatches.FirstOrDefaultAsync(x =>
-                    x.Id == item.MedicineBatchId.Value && x.InventoryId == inventory.Id);
-                var medicineIsRecalled = await _db.Medicines.AsNoTracking()
-                    .AnyAsync(x => x.Id == item.MedicineId && x.IsRecalled);
-                if (batch == null || batch.ExpiryDate.Date < DateTime.UtcNow.Date ||
-                    batch.IsQuarantined || batch.IsRecalled || medicineIsRecalled)
-                    return Conflict(new { success = false, message = "A return batch is no longer eligible for restocking." });
-                inventory.CurrentStock += item.Quantity;
-                inventory.AvailableStock += item.Quantity;
-                inventory.LastUpdated = DateTime.UtcNow;
-                batch.RemainingQuantity += item.Quantity;
-                _db.StockTransactions.Add(new StockTransaction
+                anyRestocked = true;
+                var inv = await _db.Inventories.AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.PharmacyId == request.PharmacyId && x.BranchId == request.BranchId && x.MedicineId == item.MedicineId);
+                var batch = item.MedicineBatchId.HasValue
+                    ? await _db.MedicineBatches.AsNoTracking().FirstOrDefaultAsync(x => x.Id == item.MedicineBatchId.Value)
+                    : null;
+                lineResults.Add(new
                 {
-                    PharmacyId = PharmacyId, BranchId = request.BranchId,
-                    MedicineId = item.MedicineId, MedicineBatchId = batch.Id,
-                    TransactionType = "PatientReturnRestock", Quantity = item.Quantity,
-                    BalanceStock = inventory.CurrentStock, Remarks = request.Reason,
-                    ReferenceType = "PharmacyReturn", ReferenceId = item.Id,
-                    CreatedByUserId = UserId, TransactionDate = DateTime.UtcNow
+                    returnId = item.Id,
+                    medicineId = item.MedicineId,
+                    batchId = item.MedicineBatchId,
+                    returnedQuantity = item.Quantity,
+                    restockedQuantity = item.Quantity,
+                    disposition = "Restock",
+                    inventory = inv == null ? null : new
+                    {
+                        currentStock = inv.CurrentStock,
+                        availableStock = inv.AvailableStock,
+                        reservedStock = inv.ReservedStock
+                    },
+                    batchRemainingQuantity = batch?.RemainingQuantity
                 });
             }
-            item.Status = "Approved";
+            else
+            {
+                lineResults.Add(new
+                {
+                    returnId = item.Id,
+                    medicineId = item.MedicineId,
+                    batchId = item.MedicineBatchId,
+                    returnedQuantity = item.Quantity,
+                    restockedQuantity = 0,
+                    disposition = item.Disposition,
+                    reason = $"Condition '{line.Condition}' is not eligible for saleable restocking."
+                });
+            }
         }
-        await _db.SaveChangesAsync();
-        await tx.CommitAsync();
-        return Ok(new { success = true, message = "Return approved. Only eligible medicines were restocked.",
-            data = new { requestId, status = "Approved", updatedLines = request.Lines.Count } });
+
+        return new
+        {
+            success = true,
+            message = anyRestocked
+                ? "Return approved. Eligible medicines were restocked."
+                : "Return approved. Quarantined/ineligible medicines were not restocked.",
+            data = new
+            {
+                requestId = request.Id,
+                status = "Approved",
+                stockUpdated = anyRestocked,
+                refundApplied = false,
+                lines = lineResults
+            }
+        };
     }
 
     [HttpPost("history/{requestId:int}/cancel")]
     [Authorize(Roles = "PharmacyAdmin")]
     public async Task<IActionResult> CancelRequest(int requestId)
     {
+        var correlationId = HttpContext.TraceIdentifier;
         var error = await Permit("Delete");
         if (error != null) return error;
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var request = await _db.PharmacyPatientReturnRequests.Include(x => x.Lines)
             .ThenInclude(x => x.PharmacyReturn)
             .FirstOrDefaultAsync(x => x.Id == requestId && x.PharmacyId == PharmacyId);
-        if (request == null) return NotFound(new { success = false, message = "Return request not found." });
+        if (request == null)
+            return NotFound(new { success = false, code = "RETURN_REQUEST_NOT_FOUND", message = "Return request not found.", requestId, correlationId });
+        if (request.Lines.All(x => x.PharmacyReturn.Status == "Cancelled"))
+            return Ok(new { success = true, message = "Return request cancelled; no stock was changed.", data = new { requestId, status = "Cancelled", stockUpdated = false } });
+        if (request.Lines.Any(x => x.PharmacyReturn.Status == "Approved"))
+            return Conflict(new { success = false, code = "RETURN_ALREADY_APPROVED", message = "Approved return requests cannot be cancelled.", requestId, retryable = false, committed = false, correlationId });
         if (request.Lines.Count == 0 || request.Lines.Any(x => x.PharmacyReturn.Status != "Pending"))
-            return Conflict(new { success = false, message = "Only fully pending requests can be cancelled." });
+            return Conflict(new { success = false, code = "RETURN_INVALID_STATE", message = "Only pending requests can be cancelled.", requestId, retryable = false, committed = false, correlationId });
         foreach (var line in request.Lines) line.PharmacyReturn.Status = "Cancelled";
         await _db.SaveChangesAsync();
         await tx.CommitAsync();
         return Ok(new { success = true, message = "Return request cancelled; no stock was changed.",
-            data = new { requestId, status = "Cancelled" } });
+            data = new { requestId, status = "Cancelled", stockUpdated = false } });
     }
 }
