@@ -168,58 +168,64 @@
 }
 
 .med-btn {
-  min-height: 44px;
-  padding: 0 18px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 600;
+  min-height: var(--btn-height-md, 38px);
+  padding: 0 16px;
+  border-radius: var(--btn-radius-md, 9px);
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: var(--btn-transition, all 0.16s ease);
   border: 1px solid transparent;
+  white-space: nowrap;
 }
 
 .med-btn:disabled,
 .med-btn[disabled] {
-  opacity: 0.5;
+  opacity: var(--btn-disabled-opacity, 0.55);
   cursor: not-allowed;
-  pointer-events: none;
-  box-shadow: none !important;
+  box-shadow: none;
+  transform: none;
 }
 
 .med-btn-primary {
-  background: #2563eb;
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
+  border-color: var(--pms-accent, #0bb5aa);
   color: #ffffff;
-  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.15);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 22%, transparent);
 }
 
-.med-btn-primary:hover {
-  background: #1d4ed8;
+.med-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
 }
 
 .med-btn-secondary {
-  background: #ffffff;
-  color: #2563eb;
-  border: 1px solid #bfdbfe;
+  background: var(--pms-surface, #ffffff);
+  color: var(--pms-accent-strong, #007d79);
+  border: 1px solid var(--pms-border, #cbd5e1);
 }
 
-.med-btn-secondary:hover {
-  background: #eff6ff;
-  color: #1d4ed8;
-  border-color: #93c5fd;
+.med-btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #ffffff));
+  color: var(--pms-accent-strong, #007d79);
+  border-color: var(--pms-accent, #0bb5aa);
 }
 
 .med-btn-success {
-  background: #10b981;
+  background: var(--btn-success, #10b981);
+  border-color: var(--btn-success-hover, #059669);
   color: #ffffff;
-  box-shadow: 0 4px 10px rgba(16, 185, 129, 0.15);
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.2);
 }
 
-.med-btn-success:hover {
-  background: #059669;
+.med-btn-success:hover:not(:disabled) {
+  background: var(--btn-success-hover, #059669);
+  border-color: var(--btn-success-active, #047857);
+  transform: translateY(-1px);
 }
 
 .med-btn svg {
@@ -689,46 +695,49 @@
 }
 
 .med-btn-cancel {
-  height: 42px;
-  padding: 0 20px;
-  border-radius: 8px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  color: #475569;
-  font-size: 13px;
-  font-weight: 600;
+  min-height: var(--btn-height-md, 38px);
+  padding: 0 16px;
+  border-radius: var(--btn-radius-md, 9px);
+  background: var(--pms-surface, #ffffff);
+  border: 1px solid var(--pms-border, #cbd5e1);
+  color: var(--pms-text, #475569);
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: var(--btn-transition, all 0.16s ease);
 }
 
-.med-btn-cancel:hover {
-  background: #f8fafc;
-  color: #0f172a;
+.med-btn-cancel:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
 }
 
 .med-btn-save {
-  height: 42px;
-  padding: 0 24px;
-  border-radius: 8px;
-  background: #2563eb;
-  border: 1px solid #2563eb;
+  min-height: var(--btn-height-md, 38px);
+  padding: 0 20px;
+  border-radius: var(--btn-radius-md, 9px);
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
+  border: 1px solid var(--pms-accent, #0bb5aa);
   color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2);
-  transition: all 0.2s ease;
+  justify-content: center;
+  gap: 7px;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 22%, transparent);
+  transition: var(--btn-transition, all 0.16s ease);
 }
 
-.med-btn-save:hover {
-  background: #1d4ed8;
+.med-btn-save:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
 }
 
 .med-btn-save:disabled {
-  opacity: 0.7;
+  opacity: var(--btn-disabled-opacity, 0.55);
   cursor: not-allowed;
 }
 
@@ -841,4 +850,77 @@
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+}
+
+.med-expiry-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.med-expiry-date-text {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.med-expiry-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.med-expiry-badge.is-green {
+  background: #f0fdf4;
+  color: #15803d;
+  border-color: #bbf7d0;
+}
+
+.med-expiry-badge.is-orange {
+  background: #fff7ed;
+  color: #c2410c;
+  border-color: #fed7aa;
+}
+
+.med-expiry-badge.is-orange-red {
+  background: #fef2f2;
+  color: #ea580c;
+  border-color: #fdba74;
+}
+
+.med-expiry-badge.is-red {
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fecaca;
+}
+
+.med-expiry-badge.is-grey {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.med-expiry-batch-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--pms-muted, #64748b);
+}
+
+.med-summary-card.is-clickable {
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.med-summary-card.is-clickable:hover,
+.med-summary-card.is-clickable.is-selected {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+  border-color: var(--pms-accent, #0ea5a0);
 }

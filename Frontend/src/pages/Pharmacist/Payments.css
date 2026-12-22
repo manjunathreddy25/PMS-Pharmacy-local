@@ -647,3 +647,41 @@
 
 .pm-split-toggle { display: flex; align-items: center; gap: 10px; color: var(--pms-text, #0c2340); line-height: 1.5; cursor: pointer; }
 .pm-split-toggle input { flex: none; width: 18px; height: 18px; accent-color: var(--pms-accent, #08a99f); }
+
+.pm-bill-breakdown {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+  margin: 0 0 16px;
+  background: var(--pms-surface-soft, #f8fafc);
+  border: 1px solid var(--pms-border, #e2e8f0);
+  border-radius: 10px;
+}
+
+.pm-bill-breakdown-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pm-bill-breakdown-item span {
+  font-size: 12px;
+  color: var(--pms-muted, #64748b);
+}
+
+.pm-bill-breakdown-item strong {
+  font-size: 15px;
+  color: var(--pms-text, #0f172a);
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-bill-breakdown-item.is-total strong {
+  font-weight: 800;
+}
+
+.pm-bill-breakdown-note {
+  display: block;
+  font-size: 11px;
+  color: var(--pms-muted, #64748b);
+}

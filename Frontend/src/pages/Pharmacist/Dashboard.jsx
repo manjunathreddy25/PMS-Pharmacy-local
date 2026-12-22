@@ -18,7 +18,8 @@ import PharmacistLayout from './PharmacistLayout'
 import DashboardGreetingCard from '../../components/DashboardGreetingCard'
 import { getPharmacistDashboardPreferences } from './Settings/pharmacistSettingsStorage'
 import {
-  buildLivePrescriptionQueue,
+  buildActivePrescriptionQueue,
+  queueReceivedLabel,
   isFinishedQueueStatus,
   isInProgressQueueStatus,
   isUrgentQueueRow,
@@ -220,6 +221,34 @@ export default function Dashboard() {
     }
   }, [dispenseModalOpen, reloadDashboard, dashboardPrefs.autoRefreshDashboard])
 
+  // Keep the queue current independently of optional summary-card refreshes.
+  useEffect(() => {
+    let active = true
+    let controller
+    let running = false
+    async function refreshQueue() {
+      if (!active || running || isReloadingRef.current || dispenseModalOpen || document.visibilityState === 'hidden' || navigator.onLine === false) return
+      running = true
+      const dashboardVersion = requestId.current
+      controller = new AbortController()
+      const results = await Promise.all(sources.filter(([index]) => [1, 5, 8, 9].includes(index)).map(async ([index, load]) => {
+        try {
+          const response = await load({ authRole: 'pharmacist', cache: 'no-store', dedupe: false, maxRetries: 0, signal: controller.signal, timeout: 10000 })
+          return { index, value: readDashboardResponse(index, response) }
+        } catch (error) { return { index, error: error.message || 'Unable to refresh prescription queue.' } }
+      }))
+      if (active && !controller.signal.aborted && dashboardVersion === requestId.current) {
+        setData(previous => { const next = [...previous]; results.forEach(result => { next[result.index] = result.error ? null : result.value }); return next })
+        setErrors(previous => { const next = [...previous]; results.forEach(result => { next[result.index] = result.error || '' }); return next })
+      }
+      running = false
+    }
+    const timer = window.setInterval(refreshQueue, 10000)
+    window.addEventListener('focus', refreshQueue)
+    document.addEventListener('visibilitychange', refreshQueue)
+    return () => { active = false; controller?.abort(); window.clearInterval(timer); window.removeEventListener('focus', refreshQueue); document.removeEventListener('visibilitychange', refreshQueue) }
+  }, [dispenseModalOpen])
+
   useEffect(() => {
     function handleNotificationsUpdated(e) {
       if (e?.detail?.role && e.detail.role !== 'pharmacist') return
@@ -302,22 +331,20 @@ export default function Dashboard() {
   const currentData = hasVerifiedSummary ? data : EMPTY_DASHBOARD_DATA()
   const dashboard = currentData[0] || {}
   const summary = dashboard.summary || dashboard.stats || dashboard.counts || dashboard
-  const dashboardQueueRows = rows(dashboard, ['prescriptionQueue', 'pendingPrescriptions', 'recentPrescriptions', 'prescriptions', 'queue'])
-  const pendingRows = rows(currentData[1], ['prescriptions', 'pendingPrescriptions', 'items', 'data'])
+  const pendingRows = rows(data[1], ['prescriptions', 'pendingPrescriptions', 'items', 'data'])
   const primaryAlerts = rows(currentData[2], ['alerts', 'items', 'data'])
-  const liveDispensing = rows(currentData[5], ['items', 'dispensing', 'records', 'data'])
+  const liveDispensing = rows(data[5], ['items', 'dispensing', 'records', 'data'])
   const notificationsRaw = rows(currentData[7], ['notifications', 'items', 'records', 'data'])
-  const allPrescriptionRows = rows(currentData[8], ['prescriptions', 'items', 'records', 'results', 'data'])
-  const draftRows = rows(currentData[9], ['drafts', 'items', 'records', 'results', 'data'])
+  const allPrescriptionRows = rows(data[8], ['prescriptions', 'items', 'records', 'results', 'data'])
+  const draftRows = rows(data[9], ['drafts', 'items', 'records', 'results', 'data'])
 
-  const queue = buildLivePrescriptionQueue({
-    dashboardQueue: dashboardQueueRows,
+  const queue = buildActivePrescriptionQueue({
     pendingRows,
     prescriptionRows: allPrescriptionRows,
     draftRows,
     dispensingRows: liveDispensing,
   })
-  const hasQueueData = hasVerifiedSummary && [1, 5, 8, 9].some(index => currentData[index] !== null)
+  const hasQueueData = [1, 8, 9].some(index => data[index] !== null)
   const alerts = primaryAlerts
 
   const notifications = notificationsRaw.map((n) => ({
@@ -409,7 +436,7 @@ export default function Dashboard() {
                 const badgeCount = tab === 'All' ? (hasQueueData ? queue.length : null) : tab === 'Urgent' ? (urgentCount > 0 ? urgentCount : null) : (inProgressCount > 0 ? inProgressCount : null)
                 return (
                   <button key={tab} type="button" aria-pressed={filter === tab} onClick={() => setFilter(tab)}>
-                    {tab}{badgeCount !== null ? ` (${badgeCount})` : ''}
+                    {tab === 'All' ? 'All loaded' : tab}{badgeCount !== null ? ` (${badgeCount})` : ''}
                   </button>
                 )
               })}
@@ -441,7 +468,7 @@ export default function Dashboard() {
                       <td>{text(row.displayId ?? field(row, ['prescriptionId', 'externalPrescriptionId', 'id']))}</td>
                       <td>{text(field(row, ['patientName', 'patient.name', 'patient.fullName']))}</td>
                       <td><span className={urgent(row) && dashboardPrefs.highlightUrgentAlerts ? 'pd-pill pd-urgent' : 'pd-pill'}>{text(field(row, ['priority', 'urgency']))}</span></td>
-                      <td>{formatTime(field(row, ['createdAt', 'prescriptionDate', 'dispensedAt', 'date']))}</td>
+                      <td>{queueReceivedLabel(row.receivedAt)}</td>
                       <td><span className="pd-pill">{statusOf(row)}</span></td>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -464,8 +491,9 @@ export default function Dashboard() {
               </tbody>
             </table>
           </div>
-          {!visibleQueue.length && <Empty loading={loading} error={errors[0] || (!hasQueueData ? (errors[1] || errors[8] || errors[9] || errors[5]) : '')} label={search || filter !== 'All' ? 'No matching prescriptions.' : 'No live prescriptions available.'} />}
-          {hasVerifiedSummary && hasQueueData && [1, 5, 8, 9].some(index => errors[index]) && <p className="pd-error" role="alert">Some queue sources are unavailable. Only records verified in this refresh are shown.</p>}
+          {!visibleQueue.length && <Empty loading={loading} error={!hasQueueData ? (errors[1] || errors[8] || errors[9] || errors[5]) : ''} label={search || filter !== 'All' ? 'No matching prescriptions.' : 'No live prescriptions available.'} />}
+          {hasQueueData && [1, 5, 8, 9].some(index => errors[index]) && <p className="pd-error" role="alert">Some queue sources are unavailable. Only records verified in this refresh are shown.</p>}
+          <p className="pd-more">Active records loaded from the server. Queue checks for updates every 10 seconds while this page is visible. Counts cover loaded records.</p>
           {visibleQueue.length > 5 && <Link className="pd-more" to="/pharmacist/dispensing">View all {visibleQueue.length} matching prescriptions →</Link>}
         </Panel>
 

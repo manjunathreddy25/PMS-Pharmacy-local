@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import SubscriptionPlanDetails from '../components/SubscriptionPlanDetails'
 import { Link, useSearchParams } from 'react-router-dom'
 import { fetchSubscriptionPlans, getSubscriptionPlans, fetchSubscriptionPlansFromServer } from '../services/subscriptionPlansService'
 import {
@@ -429,7 +430,8 @@ export default function PlanInquiry() {
                   )}
                 </div>
 
-                <div className="plan-inquiry-preview-features-heading">Plan Inclusions:</div>
+                <SubscriptionPlanDetails plan={currentPlan} annual={billingCycle === 'yearly'} />
+                <div className="plan-inquiry-preview-features-heading">Plan highlights:</div>
                 <ul className="plan-inquiry-preview-features">
                   {(currentPlan.features || []).map((feat, idx) => {
                     const cleanFeat = String(feat || '')

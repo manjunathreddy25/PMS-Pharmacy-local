@@ -42,6 +42,7 @@ import {
 } from '../../config/api'
 import { useToast } from '../../components/ToastProvider'
 import MedicineBillReceipt from '../../components/MedicineBillReceipt'
+import { buildConsolidatedBillSummary } from '../../components/billSummaryModel'
 import './Payments.css'
 
 function billRows(response) {
@@ -97,6 +98,7 @@ export default function Bills() {
 
   // Live Bill Status State (GET /api/payments/bills/{billId}/status)
   const [billStatus, setBillStatus] = useState(null)
+  const [billDetails, setBillDetails] = useState(null)
   const [statusLoading, setStatusLoading] = useState(false)
   const [statusError, setStatusError] = useState('')
 
@@ -181,6 +183,7 @@ export default function Bills() {
     const rawId = String(idToFetch || '').trim()
     if (!rawId) {
       setBillStatus(null)
+      setBillDetails(null)
       setHistoryItems([])
       return
     }
@@ -191,9 +194,10 @@ export default function Bills() {
     let authoritative = null
 
     try {
-      const [statusRes, historyRes] = await Promise.allSettled([
+      const [statusRes, historyRes, detailsRes] = await Promise.allSettled([
         getBillPaymentStatus(rawId, { maxRetries: 0, cache: 'no-store' }).catch(() => getGatewayInvoiceStatus(rawId, { maxRetries: 0, cache: 'no-store' })),
-        getBillPaymentHistory(rawId)
+        getBillPaymentHistory(rawId),
+        getBill(rawId, { maxRetries: 0, cache: 'no-store' }),
       ])
 
       if (requestSequence !== billRequestSequence.current) return null
@@ -208,6 +212,13 @@ export default function Bills() {
       } else {
         setStatusError(statusRes.reason?.message || `Failed to fetch status for Bill #${rawId}`)
         setBillStatus(null)
+      }
+
+      if (detailsRes.status === 'fulfilled') {
+        const billPayload = detailsRes.value?.bill || detailsRes.value?.Bill || detailsRes.value?.data || detailsRes.value || null
+        setBillDetails(billPayload)
+      } else {
+        setBillDetails(null)
       }
 
       if (historyRes.status === 'fulfilled') {
@@ -442,19 +453,20 @@ export default function Bills() {
       setQrData(data)
       showToast('UPI QR Code generated. Ask customer to scan and pay.')
 
-      const expiresAtMs = data.expiresAt ? new Date(data.expiresAt).getTime() : Date.now() + 5 * 60 * 1000
-      const initialRemaining = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000))
+      const expiresAtMs = Math.min(
+        data.expiresAt ? new Date(data.expiresAt).getTime() : Infinity,
+        Date.now() + 5 * 60 * 1000
+      )
+      const initialRemaining = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000))
       setQrTimerRemaining(initialRemaining)
 
       qrTimerRef.current = setInterval(() => {
-        setQrTimerRemaining((prev) => {
-          if (prev <= 1) {
-            clearInterval(qrTimerRef.current)
-            qrTimerRef.current = null
-            return 0
-          }
-          return prev - 1
-        })
+        const remaining = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000))
+        setQrTimerRemaining(remaining)
+        if (remaining === 0) {
+          clearInterval(qrTimerRef.current)
+          qrTimerRef.current = null
+        }
       }, 1000)
 
       const generation = qrGeneration.current
@@ -740,6 +752,7 @@ export default function Bills() {
   const balanceDue = Number(billStatus?.balanceDue ?? Math.max(0, grandTotal - paidAmount))
   const currencyCode = billStatus?.currency || 'INR'
   const billStatusBadge = String(billStatus?.status || (balanceDue <= 0 && grandTotal > 0 ? 'Paid' : 'Unpaid')).toLowerCase()
+  const billSummary = buildConsolidatedBillSummary(billDetails, billStatus, { currency: currencyCode })
 
   return (
     <PharmacistLayout activeLabel="Bills & Payments">
@@ -930,6 +943,34 @@ export default function Bills() {
                   </div>
                 )}
 
+                {!statusLoading && billSummary.hasSummary && (
+                  <div className="pm-bill-breakdown" aria-label="Consolidated bill summary">
+                    <div className="pm-bill-breakdown-item">
+                      <span>Medicine Subtotal</span>
+                      <strong>{billSummary.medicineSubtotal != null ? formatMoney(billSummary.medicineSubtotal, currencyCode) : '—'}</strong>
+                    </div>
+                    <div className="pm-bill-breakdown-item">
+                      <span>Discount</span>
+                      <strong>{formatMoney(billSummary.discount, currencyCode)}</strong>
+                    </div>
+                    <div className="pm-bill-breakdown-item">
+                      <span>Taxable Amount</span>
+                      <strong>{billSummary.taxableAmount != null ? formatMoney(billSummary.taxableAmount, currencyCode) : '—'}</strong>
+                    </div>
+                    <div className="pm-bill-breakdown-item">
+                      <span>
+                        GST (Consolidated)
+                        {billSummary.taxSplitText ? <small className="pm-bill-breakdown-note">{billSummary.taxSplitText}</small> : null}
+                      </span>
+                      <strong>{billSummary.gstAmount != null ? formatMoney(billSummary.gstAmount, currencyCode) : '—'}</strong>
+                    </div>
+                    <div className="pm-bill-breakdown-item is-total">
+                      <span>Grand Total</span>
+                      <strong>{billSummary.grandTotal != null ? formatMoney(billSummary.grandTotal, currencyCode) : '—'}</strong>
+                    </div>
+                  </div>
+                )}
+
                 {blockedAttempt?.billId === String(activeBillId) && <PaymentAttemptRecovery
                   key={blockedAttempt.billId + ':' + blockedAttempt.paymentAttemptId}
                   attempt={blockedAttempt}
@@ -1079,6 +1120,7 @@ export default function Bills() {
                             <div className="pm-qr-container">
                               <p>Checkout amount: {formatMoney(qrData.amount)}{qrData.checkoutType === 'hosted_link_qr' ? ' - Scan to open Cashfree checkout' : ' - Scan to pay'}</p>
                               <div className="pm-qr-frame">
+                                {qrTimerRemaining > 0 ? (<>
                                 {qrData.qrImageUrl ? (
                                   <img
                                     src={qrData.qrImageUrl}
@@ -1091,6 +1133,7 @@ export default function Bills() {
                                     <code>{qrData.qrId}</code>
                                   </div>
                                 )}
+                                </>) : <p>QR expired. Check payment status before generating another QR.</p>}
                               </div>
 
                               <div className="pm-qr-timer">
@@ -1211,7 +1254,7 @@ export default function Bills() {
                 )}
 
                 {/* Payment History Table (GET /api/payments/bills/{billId}/history) */}
-                {billStatusBadge === 'paid' && Number.isFinite(Number(billStatus?.balanceDue)) && Number(billStatus.balanceDue) === 0 && <MedicineBillReceipt billId={activeBillId} status={billStatus} />}
+                {billStatusBadge === 'paid' && Number.isFinite(Number(billStatus?.balanceDue)) && Number(billStatus.balanceDue) === 0 && <MedicineBillReceipt billId={activeBillId} status={billStatus} initialBill={billDetails} />}
 
                 <div style={{ marginTop: '24px' }}>
                   <div className="pm-card-heading">

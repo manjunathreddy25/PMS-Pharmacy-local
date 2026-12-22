@@ -4,24 +4,35 @@ import { useToast } from '../../components/ToastProvider'
 import RowActions from '../../components/RowActions'
 import AdminLayout from './AdminLayout'
 import {
+  DEFAULT_EXPIRY_WARNING_DAYS,
+  expiryDateIso,
+  summarizeBatchExpiry,
+} from '../../components/expiryAlertModel'
+import {
+  addInventoryStock,
+  clearMedicineBatchCache,
   createMedicine,
   deleteMedicine,
   syncDeletedMedicinesWithBackend,
   uploadMedicineImport,
   downloadMedicineImportTemplate,
   getMedicineImportHistory,
+  getAdminNotificationSettings,
+  getInventoryStockDetails,
+  getMedicineBatches,
+  getPharmacySettings,
   listPharmacyBranches,
   listMedicineCategories,
   listMedicineDosageForms,
   listMedicineStrengths,
   listMedicines,
   searchMedicines,
+  updateInventoryBatch,
   updateMedicine,
     getPharmacyAdminDashboard,
   normalizeMedicineRecord,
   writeLocalMedicines,
   readLocalMedicines,
-  saveMedicineToCache,
   formatExcelDate,
   readLocalSubBranches,
   matchesMedicineBranch,
@@ -313,6 +324,9 @@ export default function Medicines() {
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState(null)
+  const [editingBatches, setEditingBatches] = useState([])
+  const [selectedBatchId, setSelectedBatchId] = useState('')
+  const [warningDays, setWarningDays] = useState(DEFAULT_EXPIRY_WARNING_DAYS)
 
   // Modals state
   const [formOpen, setFormOpen] = useState(false)
@@ -526,6 +540,11 @@ export default function Medicines() {
           return qty > 0 && qty <= getReorderLevel(m)
         }).length,
         outStock: branchFilteredMedicines.filter((m) => getStock(m) <= 0).length,
+        expiredCount: branchFilteredMedicines.filter((m) => summarizeBatchExpiry(m, { warningDays }).counts.expired > 0).length,
+        expiringSoonCount: branchFilteredMedicines.filter((m) => {
+          const c = summarizeBatchExpiry(m, { warningDays }).counts
+          return c.expiringSoon > 0 || c.expiringToday > 0
+        }).length,
         categoriesCount: uniqueCategories.size || categories.length,
       }
     }
@@ -535,6 +554,8 @@ export default function Medicines() {
         active: 0,
         lowStock: 0,
         outStock: 0,
+        expiredCount: 0,
+        expiringSoonCount: 0,
         categoriesCount: 0,
       }
     }
@@ -544,6 +565,8 @@ export default function Medicines() {
         active: 0,
         lowStock: 0,
         outStock: 0,
+        expiredCount: 0,
+        expiringSoonCount: 0,
         categoriesCount: 0,
       }
     }
@@ -552,9 +575,11 @@ export default function Medicines() {
       active: metrics.active,
       lowStock: metrics.lowStock,
       outStock: metrics.outStock,
+      expiredCount: metrics.expiredCount || 0,
+      expiringSoonCount: metrics.expiringSoonCount || 0,
       categoriesCount: categories.length || metrics.categoriesCount,
     }
-  }, [branchFilteredMedicines, medicines.length, branchFilter, categories, metrics])
+  }, [branchFilteredMedicines, medicines.length, branchFilter, categories, metrics, warningDays])
 
   async function loadLookups() {
     try {
@@ -590,16 +615,81 @@ export default function Medicines() {
 
       if (forceFresh) {
         clearLocalMedicinesCache()
-        setMedicines([])
       }
 
-      const response = await (query
-        ? searchMedicines({ search: query, q: query, category, dosageForm })
-        : listMedicines({ search: query, q: query, category, dosageForm }))
-      const list = normalizeList(response)
+      const [medResult, stockDetailsResult, pharmSettingsRes, notifSettingsRes] = await Promise.allSettled([
+        (query
+          ? searchMedicines({ search: query, q: query, category, dosageForm })
+          : listMedicines({ search: query, q: query, category, dosageForm }, { cache: 'no-store' })),
+        getInventoryStockDetails({ pageNumber: 1, pageSize: 100, ...(query ? { search: query } : {}) }, { authRole: 'pharmacyAdmin', cache: 'no-store' }).catch(() => null),
+        getPharmacySettings({ strictBackend: true, cache: 'no-store' }).catch(() => null),
+        getAdminNotificationSettings({ cache: 'no-store' }).catch(() => null),
+      ])
+
+      const notifData = notifSettingsRes.status === 'fulfilled' ? (notifSettingsRes.value?.data || notifSettingsRes.value || {}) : {}
+      const pharmData = pharmSettingsRes.status === 'fulfilled' ? (pharmSettingsRes.value?.settings || pharmSettingsRes.value?.data?.settings || {}) : {}
+      const resolvedHorizon = Number(
+        notifData?.expiryWarningDays ??
+        notifData?.ExpiryWarningDays ??
+        pharmData?.expiryAlertHorizonDays ??
+        pharmData?.ExpiryAlertHorizonDays ??
+        pharmData?.expiryAlertDays
+      )
+      if (Number.isFinite(resolvedHorizon) && resolvedHorizon > 0) {
+        setWarningDays(resolvedHorizon)
+      }
+
+      const list = medResult.status === 'fulfilled' ? normalizeList(medResult.value) : null
+      const stockRows = stockDetailsResult.status === 'fulfilled' ? normalizeList(stockDetailsResult.value) : []
+      const totalStockPages = Number(stockDetailsResult.status === 'fulfilled' ? (stockDetailsResult.value?.pagination?.totalPages ?? stockDetailsResult.value?.Pagination?.TotalPages ?? 1) : 1)
+      if (totalStockPages > 1) {
+        const extraPages = await Promise.allSettled(
+          Array.from({ length: Math.min(totalStockPages, 10) - 1 }, (_, i) =>
+            getInventoryStockDetails({ pageNumber: i + 2, pageSize: 100, ...(query ? { search: query } : {}) }, { authRole: 'pharmacyAdmin', cache: 'no-store' })
+          )
+        )
+        for (const pRes of extraPages) {
+          if (pRes.status === 'fulfilled') stockRows.push(...normalizeList(pRes.value))
+        }
+      }
+
+      const batchesByMedId = new Map()
+      for (const row of stockRows) {
+        const key = String(row?.medicineId ?? row?.MedicineId ?? '')
+        if (key && Array.isArray(row?.batches || row?.Batches)) {
+          batchesByMedId.set(key, row.batches || row.Batches)
+        }
+      }
       if (Array.isArray(list)) {
-        writeLocalMedicines(list)
-        setMedicines(list)
+        const enriched = batchesByMedId.size > 0
+          ? list.map((m) => {
+              const idKey = String(m?.medicineId ?? m?.MedicineId ?? m?.id ?? m?.Id ?? '')
+              const batches = batchesByMedId.get(idKey)
+              if (!batches) return m
+              clearMedicineBatchCache(m)
+              const primaryBatch = batches.find((b) => Number(b?.availablePieces ?? b?.AvailablePieces ?? b?.remainingQuantity ?? b?.RemainingQuantity ?? 0) > 0) || batches[0]
+              if (!primaryBatch) return { ...m, batches }
+              const batchExp = expiryDateIso(primaryBatch)
+              const batchMfg = formatExcelDate(primaryBatch?.manufactureDate ?? primaryBatch?.ManufactureDate)
+              const batchNo = primaryBatch?.batchNumber ?? primaryBatch?.BatchNumber ?? m?.batchNumber
+              const batchId = primaryBatch?.batchId ?? primaryBatch?.BatchId ?? primaryBatch?.id ?? primaryBatch?.Id ?? m?.batchId
+              return {
+                ...m,
+                batches,
+                ...(batchId != null ? { batchId, BatchId: batchId } : {}),
+                ...(batchNo ? { batchNumber: batchNo, BatchNumber: batchNo } : {}),
+                ...(batchExp ? { expiryDate: batchExp, ExpiryDate: batchExp } : {}),
+                ...(batchMfg ? { manufactureDate: batchMfg, ManufactureDate: batchMfg } : {}),
+                ...(primaryBatch?.purchasePrice !== undefined ? { purchasePrice: primaryBatch.purchasePrice, PurchasePrice: primaryBatch.purchasePrice } : {}),
+                ...(primaryBatch?.sellingPrice !== undefined ? { sellingPrice: primaryBatch.sellingPrice, SellingPrice: primaryBatch.sellingPrice } : {}),
+                ...(primaryBatch?.gst !== undefined ? { gst: primaryBatch.gst, GST: primaryBatch.gst } : {}),
+              }
+            })
+          : list
+        writeLocalMedicines(enriched)
+        setMedicines(enriched)
+      } else if (medResult.status === 'rejected') {
+        throw medResult.reason
       }
     } catch (error) {
       console.warn('loadMedicines error:', error?.message || error)
@@ -661,18 +751,25 @@ export default function Medicines() {
       loadSummaryMetrics()
     }
     function handleStorageSync(e) {
-      if (e?.key && !['workingPharmacyId', 'workingBranchId', 'pharmacyAdminAssignment', 'pharmacyAdminUser'].includes(e.key)) {
+      if (e?.key && !['workingPharmacyId', 'workingBranchId', 'pharmacyAdminAssignment', 'pharmacyAdminUser', 'pms:inventory-sync-ts'].includes(e.key)) {
         return
       }
       handleStockSync()
     }
+    function handleVisibilitySync() {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        handleStockSync()
+      }
+    }
     window.addEventListener('pms:medicines-updated', handleStockSync)
     window.addEventListener('pms:stock-updated', handleStockSync)
     window.addEventListener('storage', handleStorageSync)
+    document.addEventListener('visibilitychange', handleVisibilitySync)
     return () => {
       window.removeEventListener('pms:medicines-updated', handleStockSync)
       window.removeEventListener('pms:stock-updated', handleStockSync)
       window.removeEventListener('storage', handleStorageSync)
+      document.removeEventListener('visibilitychange', handleVisibilitySync)
     }
   }, [])
 
@@ -708,7 +805,15 @@ export default function Medicines() {
       const filterVal = String(statusFilter || 'all').toLowerCase()
       let matchesStatus = statusFilter === 'all'
       if (!matchesStatus) {
-        if (filterVal === 'out of stock') matchesStatus = qty <= 0
+        if (filterVal.startsWith('expiry:')) {
+          const targetExpiry = filterVal.slice('expiry:'.length)
+          const batchSummary = summarizeBatchExpiry(medicine, { warningDays })
+          if (targetExpiry === 'expired') matchesStatus = batchSummary.counts.expired > 0
+          else if (targetExpiry === 'expiring-today') matchesStatus = batchSummary.counts.expiringToday > 0
+          else if (targetExpiry === 'expiring-soon') matchesStatus = batchSummary.counts.expiringSoon > 0 || batchSummary.counts.expiringToday > 0
+          else if (targetExpiry === 'valid') matchesStatus = batchSummary.counts.valid > 0 && batchSummary.counts.expired === 0 && batchSummary.counts.expiringSoon === 0 && batchSummary.counts.expiringToday === 0
+          else if (targetExpiry === 'missing') matchesStatus = batchSummary.primary.isMissing || batchSummary.counts.missing > 0
+        } else if (filterVal === 'out of stock') matchesStatus = qty <= 0
         else if (filterVal === 'low stock') matchesStatus = qty > 0 && qty <= reorder
         else if (filterVal === 'inactive') matchesStatus = itemStatus.includes('inactive')
         else if (filterVal === 'active') matchesStatus = !itemStatus.includes('inactive') && qty > 0
@@ -717,10 +822,27 @@ export default function Medicines() {
 
       return matchesSearch && matchesCategory && matchesDosage && matchesStatus
     })
-  }, [category, dosageForm, branchFilteredMedicines, deferredQuery, statusFilter])
+  }, [category, dosageForm, branchFilteredMedicines, deferredQuery, statusFilter, warningDays])
+
+  function applyBatchSelectionToForm(batch) {
+    if (!batch) return
+    const bId = String(batch?.batchId ?? batch?.BatchId ?? batch?.id ?? batch?.Id ?? '')
+    setSelectedBatchId(bId)
+    setForm((prev) => ({
+      ...prev,
+      batchNumber: batch?.batchNumber ?? batch?.BatchNumber ?? prev.batchNumber,
+      manufactureDate: formatExcelDate(batch?.manufactureDate ?? batch?.ManufactureDate) || prev.manufactureDate,
+      expiryDate: formatExcelDate(batch?.expiryDate ?? batch?.ExpiryDate) || prev.expiryDate,
+      purchasePrice: batch?.purchasePrice !== undefined && batch?.purchasePrice !== null ? String(batch.purchasePrice) : (batch?.PurchasePrice !== undefined ? String(batch.PurchasePrice) : prev.purchasePrice),
+      sellingPrice: batch?.sellingPrice !== undefined && batch?.sellingPrice !== null ? String(batch.sellingPrice) : (batch?.SellingPrice !== undefined ? String(batch.SellingPrice) : prev.sellingPrice),
+      gst: batch?.gst !== undefined && batch?.gst !== null ? String(batch.gst) : (batch?.GST !== undefined ? String(batch.GST) : prev.gst),
+    }))
+  }
 
   function openCreate() {
     setEditing(null)
+    setEditingBatches([])
+    setSelectedBatchId('')
     const defaultBranch = branchFilter !== 'all' ? branchFilter : (branchOptions[0]?.id || '1')
     const defaultBranchObj = branchOptions.find(b => String(b.id) === String(defaultBranch))
     setForm({
@@ -735,7 +857,15 @@ export default function Medicines() {
   function openEdit(medicine) {
     setEditing(medicine)
     setFormErrors({})
-    const priceVal = getSellingPrice(medicine)
+    const existingBatches = Array.isArray(medicine?.batches || medicine?.Batches) ? (medicine.batches || medicine.Batches) : []
+    const primaryBatch = existingBatches.find((b) => String(b?.batchNumber ?? b?.BatchNumber ?? '') === String(medicine?.batchNumber ?? medicine?.BatchNumber ?? '')) ||
+      existingBatches.find((b) => Number(b?.availablePieces ?? b?.AvailablePieces ?? b?.remainingQuantity ?? b?.RemainingQuantity ?? 0) > 0) ||
+      existingBatches[0] ||
+      null
+    setEditingBatches(existingBatches)
+    setSelectedBatchId(primaryBatch ? String(primaryBatch?.batchId ?? primaryBatch?.BatchId ?? primaryBatch?.id ?? primaryBatch?.Id ?? '') : '')
+
+    const priceVal = primaryBatch?.sellingPrice ?? primaryBatch?.SellingPrice ?? getSellingPrice(medicine)
     const qtyVal = getStock(medicine)
     setForm({
       medicineCode: medicine?.medicineCode || medicine?.MedicineCode || medicine?.code || medicine?.Code || '',
@@ -748,17 +878,21 @@ export default function Medicines() {
       manufacturer: medicine?.manufacturer || medicine?.Manufacturer || '',
       packSize: medicine?.packSize || medicine?.PackSize || '',
       supplierCode: medicine?.supplierCode || medicine?.SupplierCode || '',
-      supplierName: medicine?.supplierName || medicine?.SupplierName || '',
+      supplierName: primaryBatch?.supplierName || medicine?.supplierName || medicine?.SupplierName || '',
       contactPerson: medicine?.contactPerson || medicine?.ContactPerson || '',
       phone: medicine?.phone || medicine?.Phone || '',
       email: medicine?.email || medicine?.Email || '',
-      batchNumber: medicine?.batchNumber || medicine?.BatchNumber || '',
-      manufactureDate: formatExcelDate(medicine?.manufactureDate || medicine?.ManufactureDate),
-      expiryDate: formatExcelDate(medicine?.expiryDate || medicine?.ExpiryDate),
+      batchNumber: primaryBatch?.batchNumber || primaryBatch?.BatchNumber || medicine?.batchNumber || medicine?.BatchNumber || '',
+      manufactureDate: formatExcelDate(primaryBatch?.manufactureDate || primaryBatch?.ManufactureDate || medicine?.manufactureDate || medicine?.ManufactureDate),
+      expiryDate: formatExcelDate(primaryBatch?.expiryDate || primaryBatch?.ExpiryDate || medicine?.expiryDate || medicine?.ExpiryDate),
       quantity: String(qtyVal),
-      purchasePrice: medicine?.purchasePrice !== undefined && medicine?.purchasePrice !== null ? String(medicine.purchasePrice) : (medicine?.PurchasePrice !== undefined ? String(medicine.PurchasePrice) : ''),
-      sellingPrice: priceVal > 0 ? String(priceVal) : '',
-      gst: medicine?.gst !== undefined && medicine?.gst !== null ? String(medicine.gst) : (medicine?.GST !== undefined ? String(medicine.GST) : ''),
+      purchasePrice: (primaryBatch?.purchasePrice ?? medicine?.purchasePrice ?? medicine?.PurchasePrice) !== undefined && (primaryBatch?.purchasePrice ?? medicine?.purchasePrice ?? medicine?.PurchasePrice) !== null
+        ? String(primaryBatch?.purchasePrice ?? medicine?.purchasePrice ?? medicine?.PurchasePrice)
+        : '',
+      sellingPrice: Number(priceVal) > 0 ? String(priceVal) : '',
+      gst: (primaryBatch?.gst ?? primaryBatch?.GST ?? medicine?.gst ?? medicine?.GST) !== undefined && (primaryBatch?.gst ?? primaryBatch?.GST ?? medicine?.gst ?? medicine?.GST) !== null
+        ? String(primaryBatch?.gst ?? primaryBatch?.GST ?? medicine?.gst ?? medicine?.GST)
+        : '',
       minimumStock: medicine?.minimumStock !== undefined && medicine?.minimumStock !== null ? String(medicine.minimumStock) : (medicine?.minStock !== undefined ? String(medicine.minStock) : ''),
       maximumStock: medicine?.maximumStock !== undefined && medicine?.maximumStock !== null ? String(medicine.maximumStock) : (medicine?.maxStock !== undefined ? String(medicine.maxStock) : ''),
       reorderLevel: medicine?.reorderLevel !== undefined && medicine?.reorderLevel !== null ? String(medicine.reorderLevel) : (medicine?.ReorderLevel !== undefined ? String(medicine.ReorderLevel) : ''),
@@ -768,6 +902,20 @@ export default function Medicines() {
       branchName: medicine?.branchName || medicine?.BranchName || (medicine?.branchId === '2' ? 'Raju Sub Branch' : 'Main Branch')
     })
     setFormOpen(true)
+
+    const numericMedId = Number(getId(medicine))
+    if (existingBatches.length === 0 && Number.isFinite(numericMedId) && numericMedId > 0) {
+      getMedicineBatches(numericMedId)
+        .then((res) => {
+          const fetched = normalizeList(res)
+          if (fetched.length > 0) {
+            setEditingBatches(fetched)
+            const first = fetched.find((b) => Number(b?.availablePieces ?? b?.AvailablePieces ?? b?.remainingQuantity ?? b?.RemainingQuantity ?? 0) > 0) || fetched[0]
+            if (first) applyBatchSelectionToForm(first)
+          }
+        })
+        .catch(() => {})
+    }
   }
 
   async function handleSave(event) {
@@ -888,41 +1036,108 @@ export default function Medicines() {
     }
 
     try {
-      const isCreate = !editing
-      const medId = editing ? getId(editing) : `med_${Date.now()}`
-      const optimisticRecord = normalizeMedicineRecord({
-        id: medId,
-        _id: medId,
-        medicineId: medId,
-        ...payload,
-      })
+      const medId = editing ? getId(editing) : null
 
-      if (isCreate) {
-        setMedicines((prev) => [optimisticRecord, ...prev.filter((m) => getId(m) !== medId)])
+      if (editing) {
+        const activeBatch =
+          editingBatches.find((b) => String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? '') === String(selectedBatchId)) ||
+          editingBatches[0] ||
+          null
+        const rawBatchId = activeBatch?.batchId ?? activeBatch?.BatchId ?? activeBatch?.id ?? activeBatch?.Id ?? editing?.batchId ?? editing?.BatchId ?? null
+        const targetBatchId = rawBatchId !== null && rawBatchId !== undefined && /^\d+$/.test(String(rawBatchId)) ? Number(rawBatchId) : null
+        const prevExpiry = expiryDateIso(activeBatch || editing)
+        const nextExpiry = expiryDateIso(form.expiryDate)
+        const prevMfg = expiryDateIso(activeBatch?.manufactureDate ?? activeBatch?.ManufactureDate ?? editing?.manufactureDate ?? editing?.ManufactureDate)
+        const nextMfg = expiryDateIso(form.manufactureDate)
+        const batchChanged = Boolean(
+          nextExpiry && (
+            nextExpiry !== prevExpiry ||
+            nextMfg !== prevMfg ||
+            Number(purchasePriceVal) !== Number(activeBatch?.purchasePrice ?? editing?.purchasePrice ?? 0) ||
+            Number(sellingPriceVal) !== Number(activeBatch?.sellingPrice ?? getSellingPrice(editing)) ||
+            Number(gstVal) !== Number(activeBatch?.gst ?? activeBatch?.GST ?? editing?.gst ?? 0)
+          )
+        )
+
+        await updateMedicine(medId, payload)
+
+        if (targetBatchId && form.expiryDate) {
+          if (batchChanged || nextExpiry !== prevExpiry) {
+            await updateInventoryBatch(targetBatchId, {
+              purchasePrice: purchasePriceVal,
+              sellingPrice: sellingPriceVal,
+              gst: gstVal,
+              expiryDate: form.expiryDate,
+              ...(form.manufactureDate ? { manufactureDate: form.manufactureDate } : {}),
+              ...(activeBatch?.supplierId ? { supplierId: activeBatch.supplierId } : {}),
+            })
+          }
+          showToast('Medicine and batch expiry updated successfully.')
+        } else if (!targetBatchId && qtyVal > 0 && form.batchNumber?.trim() && form.expiryDate && /^\d+$/.test(String(medId))) {
+          await addInventoryStock({
+            medicineId: Number(medId),
+            batchNumber: form.batchNumber.trim(),
+            ...(form.manufactureDate ? { manufactureDate: form.manufactureDate } : {}),
+            expiryDate: form.expiryDate,
+            quantity: qtyVal,
+            purchasePrice: purchasePriceVal,
+            sellingPrice: sellingPriceVal,
+            gst: gstVal,
+          })
+          showToast('Medicine updated and initial stock batch created.')
+        } else if (!targetBatchId && nextExpiry && nextExpiry !== prevExpiry) {
+          showToast('Medicine details updated, but no stock batch exists yet on the server to save the expiry date. Receive stock to create a batch.', 'warning')
+        } else {
+          showToast('Medicine updated successfully.')
+        }
+        clearMedicineBatchCache({ ...payload, id: medId })
       } else {
-        setMedicines((prev) => prev.map((m) => getId(m) === medId ? { ...m, ...payload } : m))
+        const createRes = await createMedicine(payload)
+        if (qtyVal > 0 && form.batchNumber?.trim() && form.expiryDate) {
+          let createdMedId = createRes?.data?.id ?? createRes?.id ?? createRes?.medicineId ?? null
+          if (!createdMedId || !/^\d+$/.test(String(createdMedId))) {
+            const latestList = await listMedicines({}, { cache: 'no-store' }).catch(() => [])
+            const targetCode = String(form.medicineCode || '').trim().toLowerCase()
+            const targetName = String(form.name || '').trim().toLowerCase()
+            const matched = (Array.isArray(latestList) ? latestList : []).find((m) => {
+              const mCode = String(m?.medicineCode ?? m?.MedicineCode ?? m?.code ?? '').trim().toLowerCase()
+              const mName = String(m?.name ?? m?.Name ?? m?.medicineName ?? '').trim().toLowerCase()
+              return (targetCode && mCode === targetCode) || (targetName && mName === targetName)
+            })
+            createdMedId = matched ? (matched.id ?? matched.Id ?? matched.medicineId ?? matched.MedicineId) : null
+          }
+          if (createdMedId && /^\d+$/.test(String(createdMedId))) {
+            await addInventoryStock({
+              medicineId: Number(createdMedId),
+              batchNumber: form.batchNumber.trim(),
+              ...(form.manufactureDate ? { manufactureDate: form.manufactureDate } : {}),
+              expiryDate: form.expiryDate,
+              quantity: qtyVal,
+              purchasePrice: purchasePriceVal,
+              sellingPrice: sellingPriceVal,
+              gst: gstVal,
+            })
+          }
+        }
+        showToast('Medicine created successfully.')
       }
 
       setFormOpen(false)
-
-      if (editing) {
-        await updateMedicine(getId(editing), payload)
-        showToast('Medicine updated successfully.')
-      } else {
-        await createMedicine(payload)
-        showToast('Medicine created successfully.')
-      }
+      setEditing(null)
+      setEditingBatches([])
+      setSelectedBatchId('')
+      setForm(emptyForm)
+      await loadMedicines(true)
+      loadSummaryMetrics()
       try {
+        localStorage.setItem('pms:inventory-sync-ts', String(Date.now()))
         window.dispatchEvent(new CustomEvent('pms:medicines-updated', { detail: { action: editing ? 'update' : 'create', medicine: payload } }))
         window.dispatchEvent(new CustomEvent('pms:stock-updated', { detail: { action: editing ? 'update' : 'create', medicine: payload } }))
+        window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role: 'pharmacyAdmin' } }))
       } catch {}
-      setEditing(null)
-      setForm(emptyForm)
-      await loadMedicines()
-      loadSummaryMetrics()
     } catch (error) {
       showToast(error.message || 'Unable to save medicine.', 'error')
-      await loadMedicines()
+      await loadMedicines(true)
     } finally {
       setSaving(false)
     }
@@ -935,9 +1150,12 @@ export default function Medicines() {
     try {
       setMedicines((prev) => prev.filter((item) => getId(item) !== id))
       await deleteMedicine(id, medicine)
+      await loadMedicines(true)
       try {
+        localStorage.setItem('pms:inventory-sync-ts', String(Date.now()))
         window.dispatchEvent(new CustomEvent('pms:medicines-updated', { detail: { action: 'delete', id } }))
         window.dispatchEvent(new CustomEvent('pms:stock-updated', { detail: { action: 'delete', id } }))
+        window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role: 'pharmacyAdmin' } }))
       } catch {}
       showToast('Medicine deleted successfully.')
       loadSummaryMetrics()
@@ -1096,6 +1314,7 @@ export default function Medicines() {
       try {
         window.dispatchEvent(new CustomEvent('pms:medicines-updated', { detail: { action: 'import', count: rows.length } }))
         window.dispatchEvent(new CustomEvent('pms:stock-updated', { detail: { action: 'import', count: rows.length } }))
+        window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role: 'pharmacyAdmin' } }))
       } catch {}
 
       showToast(`Imported ${rows.length} medicines successfully!`)
@@ -1263,6 +1482,36 @@ export default function Medicines() {
                 <span style={{ color: '#ef4444' }}>{computedMetrics.outStock}</span>
               </div>
             </div>
+            <div
+              className={`med-summary-card is-clickable ${statusFilter === 'expiry:expiring-soon' ? 'is-selected' : ''}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon'))}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')) } }}
+            >
+              <div className="med-summary-icon-container" style={{ background: 'rgba(249, 115, 22, 0.12)', color: '#ea580c' }}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              </div>
+              <div className="med-summary-info">
+                <label style={{ color: '#ea580c' }}>Expiring Soon</label>
+                <span style={{ color: '#ea580c' }}>{computedMetrics.expiringSoonCount}</span>
+              </div>
+            </div>
+            <div
+              className={`med-summary-card is-clickable ${statusFilter === 'expiry:expired' ? 'is-selected' : ''}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired'))}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')) } }}
+            >
+              <div className="med-summary-icon-container" style={{ background: 'rgba(220, 38, 38, 0.12)', color: '#dc2626' }}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M14 14l-4 4m0-4 4 4"/></svg>
+              </div>
+              <div className="med-summary-info">
+                <label style={{ color: '#dc2626' }}>Expired Medicines</label>
+                <span style={{ color: '#dc2626' }}>{computedMetrics.expiredCount}</span>
+              </div>
+            </div>
             <div className="med-summary-card">
               <div className="med-summary-icon-container" style={{ background: 'rgba(99, 102, 241, 0.1)', color: '#6366f1' }}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
@@ -1350,6 +1599,7 @@ export default function Medicines() {
               </select>
               <select
                 value={statusFilter}
+                aria-label="Filter medicines by stock or expiry status"
                 onChange={(e) => setStatusFilter(e.target.value)}
               >
                 <option value="all">All Status</option>
@@ -1357,6 +1607,11 @@ export default function Medicines() {
                 <option value="inactive">Inactive</option>
                 <option value="low stock">Low Stock</option>
                 <option value="out of stock">Out of Stock</option>
+                <option value="expiry:valid">Expiry: Valid</option>
+                <option value="expiry:expiring-soon">Expiry: Expiring Soon</option>
+                <option value="expiry:expiring-today">Expiry: Expiring Today</option>
+                <option value="expiry:expired">Expiry: Expired</option>
+                <option value="expiry:missing">Expiry: Date Missing</option>
               </select>
               <button
                 type="button"
@@ -1442,6 +1697,14 @@ export default function Medicines() {
                       const maxStk = medicine?.maximumStock ?? medicine?.MaximumStock ?? medicine?.maxStock ?? '-'
                       const reorder = getReorderLevel(medicine)
                       const location = medicine?.storageLocation || medicine?.StorageLocation || '-'
+                      const expiryInfo = summarizeBatchExpiry(medicine, { warningDays })
+                      const batchParts = []
+                      if (expiryInfo.batchCount > 1) {
+                        if (expiryInfo.counts.expired > 0) batchParts.push(`${expiryInfo.counts.expired} Expired`)
+                        if (expiryInfo.counts.expiringToday > 0) batchParts.push(`${expiryInfo.counts.expiringToday} Today`)
+                        if (expiryInfo.counts.expiringSoon > 0) batchParts.push(`${expiryInfo.counts.expiringSoon} Soon`)
+                        if (expiryInfo.counts.valid > 0) batchParts.push(`${expiryInfo.counts.valid} Valid`)
+                      }
 
                       return (
                         <tr key={getId(medicine) || index}>
@@ -1462,7 +1725,17 @@ export default function Medicines() {
                           <td>{mfg}</td>
                           <td><code>{batch}</code></td>
                           <td>{mfgDate}</td>
-                          <td>{expDate}</td>
+                          <td>
+                            <div className="med-expiry-cell">
+                              <span className="med-expiry-date-text">{expiryInfo.primary.expiryDate || expDate}</span>
+                              <span className={`med-expiry-badge is-${expiryInfo.primary.tone}`}>
+                                {expiryInfo.primary.label}
+                              </span>
+                            </div>
+                            {batchParts.length > 0 && (
+                              <small className="med-expiry-batch-meta">{batchParts.join(' · ')}</small>
+                            )}
+                          </td>
                           <td><span style={{ fontWeight: 700, color: getStock(medicine) <= reorder ? '#ea580c' : '#0f172a' }}>{getStock(medicine)}</span></td>
                           <td>₹{purchase}</td>
                           <td><span style={{ fontWeight: 600, color: '#16a34a' }}>₹{selling}</span></td>
@@ -1595,6 +1868,31 @@ export default function Medicines() {
                       </div>
                     </div>
                     <div className="med-card-grid">
+                      {editing && editingBatches.length > 0 && (
+                        <div className="med-form-group" style={{ gridColumn: '1 / -1' }}>
+                          <label htmlFor="med-select-batch">Inventory Batch to Update</label>
+                          <select
+                            id="med-select-batch"
+                            value={selectedBatchId}
+                            onChange={(e) => {
+                              const picked = editingBatches.find((b) => String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? '') === e.target.value)
+                              if (picked) applyBatchSelectionToForm(picked)
+                            }}
+                          >
+                            {editingBatches.map((b, bIdx) => {
+                              const bId = String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? bIdx)
+                              const bNo = b?.batchNumber ?? b?.BatchNumber ?? `Batch ${bIdx + 1}`
+                              const bExp = formatExcelDate(b?.expiryDate ?? b?.ExpiryDate) || 'No expiry'
+                              const bQty = b?.availablePieces ?? b?.AvailablePieces ?? b?.remainingQuantity ?? b?.RemainingQuantity ?? 0
+                              return (
+                                <option key={bId} value={bId}>
+                                  {`${bNo} — Exp: ${bExp} (Qty: ${bQty})`}
+                                </option>
+                              )
+                            })}
+                          </select>
+                        </div>
+                      )}
                       <div className="med-form-group">
                         <label htmlFor="med-branchId">Pharmacy Branch <span className="req-star">*</span></label>
                         <div className="input-icon-wrap">
@@ -1744,6 +2042,31 @@ export default function Medicines() {
                       </div>
                     </div>
                     <div className="med-card-grid">
+                      {editing && editingBatches.length > 0 && (
+                        <div className="med-form-group" style={{ gridColumn: '1 / -1' }}>
+                          <label htmlFor="med-select-batch">Inventory Batch to Update</label>
+                          <select
+                            id="med-select-batch"
+                            value={selectedBatchId}
+                            onChange={(e) => {
+                              const picked = editingBatches.find((b) => String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? '') === e.target.value)
+                              if (picked) applyBatchSelectionToForm(picked)
+                            }}
+                          >
+                            {editingBatches.map((b, bIdx) => {
+                              const bId = String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? bIdx)
+                              const bNo = b?.batchNumber ?? b?.BatchNumber ?? `Batch ${bIdx + 1}`
+                              const bExp = formatExcelDate(b?.expiryDate ?? b?.ExpiryDate) || 'No expiry'
+                              const bQty = b?.availablePieces ?? b?.AvailablePieces ?? b?.remainingQuantity ?? b?.RemainingQuantity ?? 0
+                              return (
+                                <option key={bId} value={bId}>
+                                  {`${bNo} — Exp: ${bExp} (Qty: ${bQty})`}
+                                </option>
+                              )
+                            })}
+                          </select>
+                        </div>
+                      )}
                       <div className="med-form-group">
                         <label htmlFor="med-dosageForm">Dosage Form <span className="req-star">*</span></label>
                         <div className="input-icon-wrap">
@@ -1826,6 +2149,31 @@ export default function Medicines() {
                       </div>
                     </div>
                     <div className="med-card-grid">
+                      {editing && editingBatches.length > 0 && (
+                        <div className="med-form-group" style={{ gridColumn: '1 / -1' }}>
+                          <label htmlFor="med-select-batch">Inventory Batch to Update</label>
+                          <select
+                            id="med-select-batch"
+                            value={selectedBatchId}
+                            onChange={(e) => {
+                              const picked = editingBatches.find((b) => String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? '') === e.target.value)
+                              if (picked) applyBatchSelectionToForm(picked)
+                            }}
+                          >
+                            {editingBatches.map((b, bIdx) => {
+                              const bId = String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? bIdx)
+                              const bNo = b?.batchNumber ?? b?.BatchNumber ?? `Batch ${bIdx + 1}`
+                              const bExp = formatExcelDate(b?.expiryDate ?? b?.ExpiryDate) || 'No expiry'
+                              const bQty = b?.availablePieces ?? b?.AvailablePieces ?? b?.remainingQuantity ?? b?.RemainingQuantity ?? 0
+                              return (
+                                <option key={bId} value={bId}>
+                                  {`${bNo} — Exp: ${bExp} (Qty: ${bQty})`}
+                                </option>
+                              )
+                            })}
+                          </select>
+                        </div>
+                      )}
                       <div className="med-form-group">
                         <label htmlFor="med-batchNumber">Batch Number <span className="req-star">*</span></label>
                         <div className="input-icon-wrap">
@@ -1950,6 +2298,31 @@ export default function Medicines() {
                       </div>
                     </div>
                     <div className="med-card-grid">
+                      {editing && editingBatches.length > 0 && (
+                        <div className="med-form-group" style={{ gridColumn: '1 / -1' }}>
+                          <label htmlFor="med-select-batch">Inventory Batch to Update</label>
+                          <select
+                            id="med-select-batch"
+                            value={selectedBatchId}
+                            onChange={(e) => {
+                              const picked = editingBatches.find((b) => String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? '') === e.target.value)
+                              if (picked) applyBatchSelectionToForm(picked)
+                            }}
+                          >
+                            {editingBatches.map((b, bIdx) => {
+                              const bId = String(b?.batchId ?? b?.BatchId ?? b?.id ?? b?.Id ?? bIdx)
+                              const bNo = b?.batchNumber ?? b?.BatchNumber ?? `Batch ${bIdx + 1}`
+                              const bExp = formatExcelDate(b?.expiryDate ?? b?.ExpiryDate) || 'No expiry'
+                              const bQty = b?.availablePieces ?? b?.AvailablePieces ?? b?.remainingQuantity ?? b?.RemainingQuantity ?? 0
+                              return (
+                                <option key={bId} value={bId}>
+                                  {`${bNo} — Exp: ${bExp} (Qty: ${bQty})`}
+                                </option>
+                              )
+                            })}
+                          </select>
+                        </div>
+                      )}
                       <div className="med-form-group">
                         <label htmlFor="med-quantity">Quantity (Stock) <span className="req-star">*</span></label>
                         <div className="input-icon-wrap">

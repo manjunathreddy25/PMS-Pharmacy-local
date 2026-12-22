@@ -73,50 +73,53 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 9px 18px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 700;
+  gap: 7px;
+  min-height: var(--btn-height-md, 38px);
+  padding: 0 16px;
+  border-radius: var(--btn-radius-md, 9px);
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
   border: 1px solid transparent;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: var(--btn-transition, all 0.16s ease);
   white-space: nowrap;
 }
 
 .sub-btn-primary {
   background: var(--pms-gradient, linear-gradient(135deg, var(--teal), var(--deep)));
+  border-color: var(--pms-accent, var(--teal));
   color: #ffffff;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--teal) 25%, transparent);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, var(--teal)) 24%, transparent);
 }
 
-.sub-btn-primary:hover {
-  background: var(--pms-gradient, linear-gradient(135deg, var(--deep), var(--teal)));
+.sub-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
   transform: translateY(-1px);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--teal) 35%, transparent);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--pms-accent, var(--teal)) 32%, transparent);
 }
 
 .sub-btn-secondary {
-  background: #ffffff;
-  border-color: #cbd5e1;
-  color: #334155;
+  background: var(--pms-surface, #ffffff);
+  border-color: var(--pms-border, #cbd5e1);
+  color: var(--pms-text, #334155);
 }
 
-.sub-btn-secondary:hover {
-  background: #f8fafc;
-  border-color: #94a3b8;
-  color: #0f172a;
+.sub-btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, var(--teal)) 8%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, var(--teal));
+  color: var(--pms-accent-strong, var(--deep));
 }
 
 .sub-btn-danger {
-  background: #fef2f2;
-  border-color: #fecaca;
-  color: #dc2626;
+  background: var(--btn-danger-soft, #fef2f2);
+  border-color: var(--btn-danger-border, #fecaca);
+  color: var(--btn-danger-text, #dc2626);
 }
 
-.sub-btn-danger:hover {
-  background: #fee2e2;
-  border-color: #f87171;
+.sub-btn-danger:hover:not(:disabled) {
+  background: var(--btn-danger-hover, #dc2626);
+  border-color: var(--btn-danger-hover, #dc2626);
+  color: #ffffff;
 }
 
 /* KPI Summary Cards */

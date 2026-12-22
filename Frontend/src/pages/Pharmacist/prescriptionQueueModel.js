@@ -8,13 +8,13 @@ const readField = (object, keys) => {
 }
 
 export const isFinishedQueueStatus = (status) =>
-  /^(dispensed|completed|cancelled|canceled|rejected|closed|billed)$/i.test(String(status || '').trim())
+  /^(dispensed|fully[\s_-]?dispensed|completed|cancelled|canceled|rejected|closed|billed|paid|expired)$/i.test(String(status || '').trim())
 
 export const isInProgressQueueStatus = (status) =>
   /progress|processing|partial|draft/i.test(String(status || '').trim())
 
 export const isUrgentQueueRow = (row) =>
-  Boolean(row?.isUrgent || row?.urgent) ||
+  [true, 1, 'true'].includes(row?.isUrgent) || [true, 1, 'true'].includes(row?.urgent) ||
   /urgent|high|critical|stat/i.test(String(readField(row, ['priority', 'Priority', 'urgency', 'Urgency']) || ''))
 
 function toTimestampMs(value) {
@@ -76,7 +76,7 @@ function normalizeSourceItem(rawItem, { isDraft = false, isDispensing = false, f
     'patient.patientPhone',
     'patient.phone',
   ])
-  const priority = readField(item, ['priority', 'Priority', 'urgency', 'Urgency']) || (item.isUrgent ? 'Urgent' : undefined)
+  const priority = readField(item, ['priority', 'Priority', 'urgency', 'Urgency']) || ([true, 1, 'true'].includes(item.isUrgent) ? 'Urgent' : undefined)
   const createdAt = readField(item, [
     'createdAt',
     'CreatedAt',
@@ -122,6 +122,7 @@ function normalizeSourceItem(rawItem, { isDraft = false, isDispensing = false, f
     patientPhone: patientPhone != null ? String(patientPhone) : '',
     priority: priority != null ? String(priority) : undefined,
     createdAt: createdAt || '',
+    __receivedAt: readField(item, ['receivedAt', 'ReceivedAt', 'createdAt', 'CreatedAt']) || '',
     __sortTime: toTimestampMs(updatedAt || createdAt),
     status,
     ...(medicines ? { medicines } : {}),
@@ -211,4 +212,39 @@ export function buildLivePrescriptionQueue({
 
     return String(b.displayId || '').localeCompare(String(a.displayId || ''))
   })
+}
+
+// Queue cards show actionable work, not dispensing history. Terminal evidence
+// must win over a stale Pending row returned by another endpoint.
+export function buildActivePrescriptionQueue(sources = {}) {
+  const status = row => readField(row, ['status', 'Status', 'prescriptionStatus', 'PrescriptionStatus', 'dispensingStatus', 'DispensingStatus'])
+  const rx = row => readField(row, ['prescriptionId', 'PrescriptionId', 'id', 'Id'])
+  const terminal = new Set()
+  for (const row of [...(sources.prescriptionRows || []), ...(sources.dashboardQueue || [])]) {
+    if (isFinishedQueueStatus(status(row))) terminal.add(String(rx(row)))
+  }
+  for (const row of sources.dispensingRows || []) {
+    const id = readField(row, ['prescriptionId', 'PrescriptionId'])
+    if (id && isFinishedQueueStatus(status(row))) terminal.add(String(id))
+  }
+  const activeStatus = row => /^(pending|new|open|in[\s_-]?progress|processing|partially[\s_-]?dispensed)$/i.test(String(status(row) || '').trim())
+  const drafts = (sources.draftRows || []).filter(row => !readField(row, ['submittedPrescriptionId', 'SubmittedPrescriptionId', 'prescriptionId', 'PrescriptionId', 'billId']) && /^(draft|saved|open|new)$/i.test(String(status(row) || row.draftStatus || '').trim()))
+  return buildLivePrescriptionQueue({
+    pendingRows: (sources.pendingRows || []).filter(row => !status(row) || activeStatus(row)),
+    prescriptionRows: (sources.prescriptionRows || []).filter(activeStatus),
+    dashboardQueue: (sources.dashboardQueue || []).filter(activeStatus),
+    draftRows: drafts,
+  }).filter(row => !terminal.has(String(row.prescriptionId)) && !isFinishedQueueStatus(row.status))
+    .map(row => ({
+      ...row,
+      patientName: row.patientName === 'Walk-in Patient' ? '—' : row.patientName,
+      receivedAt: row.__receivedAt || '',
+    }))
+}
+
+export function queueReceivedLabel(value) {
+  if (!value || !/T\d{2}:\d{2}|\s\d{2}:\d{2}/.test(String(value))) return 'Not supplied'
+  const raw = String(value)
+  const date = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : `${raw.replace(' ', 'T')}Z`)
+  return Number.isNaN(date.getTime()) ? 'Not supplied' : date.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
 }

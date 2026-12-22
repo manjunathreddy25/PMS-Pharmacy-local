@@ -133,22 +133,23 @@
 }
 
 /* Quick Dispense Action Button & Modal */
-.pd-dispense-action-btn {
-  background: #10b981 !important;
-  color: #ffffff !important;
-  border: none !important;
-  border-radius: 6px !important;
-  padding: 3px 8px !important;
-  font-size: 10.5px !important;
-  font-weight: 600 !important;
+.pd-dashboard .pd-dispense-action-btn {
+  background: var(--btn-success, #10b981);
+  color: #ffffff;
+  border: 1px solid var(--btn-success-hover, #059669);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 10.5px;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   line-height: 1.2;
-  transition: background 0.15s ease;
+  transition: var(--btn-transition, background-color 0.15s ease);
 }
 
-.pd-dispense-action-btn:hover {
-  background: #059669 !important;
+.pd-dashboard .pd-dispense-action-btn:hover:not(:disabled) {
+  background: var(--btn-success-hover, #059669);
+  border-color: var(--btn-success-active, #047857);
 }
 
 .pd-dispense-modal-overlay {
@@ -312,21 +313,22 @@
   font-weight: 500;
 }
 
-.pd-notif-read-btn {
-  background: none !important;
-  border: 1px solid var(--pd-border, #cbd5e1) !important;
-  border-radius: 4px !important;
-  padding: 2px 6px !important;
-  font-size: 9.5px !important;
-  font-weight: 600 !important;
-  color: var(--pd-accent, #b3264b) !important;
+.pd-dashboard .pd-notif-read-btn {
+  background: transparent;
+  border: 1px solid var(--pd-border, #cbd5e1);
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--pd-accent, #b3264b);
   cursor: pointer;
   line-height: 1.2;
+  transition: var(--btn-transition, all 0.15s ease);
 }
 
-.pd-notif-read-btn:hover {
-  background: color-mix(in srgb, var(--pd-accent, #b3264b) 8%, var(--pms-surface, #fff)) !important;
-  border-color: var(--pd-accent, #b3264b) !important;
+.pd-dashboard .pd-notif-read-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pd-accent, #b3264b) 10%, var(--pms-surface, #fff));
+  border-color: var(--pd-accent, #b3264b);
 }
 
 .pd-side-stack {

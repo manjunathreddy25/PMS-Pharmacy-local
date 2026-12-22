@@ -328,6 +328,7 @@ function Login() {
       }
 
       safeSetItem(storage, flow.userKey, JSON.stringify(compactUser(storedUser)))
+      window.dispatchEvent(new CustomEvent('pms:auth-login', { detail: { role: flow.role } }))
 
       const targetDashboard = flow.role === 'pharmacist'
         ? (getPharmacistDashboardPreferences().defaultLandingPage || flow.dashboardPath)

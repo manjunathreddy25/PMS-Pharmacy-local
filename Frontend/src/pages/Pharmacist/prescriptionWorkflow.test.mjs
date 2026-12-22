@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  calculateConsolidatedMedicineGst,
+  buildConsolidatedBillSummary,
+  itemBaseAmount,
+} from '../../components/billSummaryModel.js'
+import {
   newPrescription,
   prescriptionPayload,
   prescriptionTotals,
@@ -12,7 +17,11 @@ import {
   normalizeDispensingPatient,
   filterPatientMatches,
   extractPublicPatientId,
-  validatePatientSelection
+  validatePatientSelection,
+  normalizeMedicineGst,
+  normalizeMedicineOption,
+  resolveDefaultGstRate,
+  DEFAULT_PHARMACY_GST_RATE
 } from './prescriptionModel.js'
 
 function validDraft() {
@@ -370,6 +379,123 @@ test('validatePatientSelection and dispensingDraftPayload enforce required selec
   })
   assert.equal(payload.patientId, 5)
   assert.equal(payload.patientName, 'Example Patient')
+})
+
+test('automatic GST normalization applies default or configured rate while preserving explicit opt-outs', () => {
+  assert.equal(DEFAULT_PHARMACY_GST_RATE, 18)
+  assert.deepEqual(
+    normalizeMedicineGst({ name: 'Aceclofenac 100 mg V5', sellingPrice: 89.52 }, 18),
+    { gstApplicable: true, gstRate: '18' }
+  )
+  assert.deepEqual(
+    normalizeMedicineGst({ name: 'Custom 5%', gstRate: 5 }, 18),
+    { gstApplicable: true, gstRate: '5' }
+  )
+  assert.deepEqual(
+    normalizeMedicineGst({ name: 'Zero GST Exempt', gstRate: 0 }, 18),
+    { gstApplicable: false, gstRate: '0' }
+  )
+  assert.deepEqual(
+    normalizeMedicineGst({ name: 'Opted out', gstApplicable: false, gstRate: 0 }, 18),
+    { gstApplicable: false, gstRate: '0' }
+  )
+
+  const catalogOption = normalizeMedicineOption({ medicineId: 77, name: 'Aceclofenac 100 mg V5', strength: '100 mg', sellingPrice: 89.52 })
+  assert.deepEqual(normalizeMedicineGst(catalogOption, 18), { gstApplicable: true, gstRate: '18' })
+  const zeroCatalogOption = normalizeMedicineOption({ medicineId: 78, name: 'Exempt Syrup', sellingPrice: 50, gst: 0 })
+  assert.deepEqual(normalizeMedicineGst(zeroCatalogOption, 18), { gstApplicable: false, gstRate: '0' })
+
+  const totals = prescriptionTotals([{ quantity: '1', unitPrice: '89.52', gstApplicable: true, gstRate: '18' }], { includeTaxBreakdown: true })
+  assert.equal(totals.subtotal, 89.52)
+  assert.equal(totals.taxableAmount, 89.52)
+  assert.equal(totals.gst, 16.11)
+  assert.equal(totals.amount, 105.63)
+
+  const origSessionStorage = globalThis.sessionStorage
+  try {
+    const store = new Map([
+      ['pharmacistAssignment', JSON.stringify({ pharmacyId: 10 })],
+      ['pharmacySettings_pharmacy_10', JSON.stringify({ taxGSTRate: 12 })],
+    ])
+    globalThis.sessionStorage = {
+      getItem: (key) => store.get(key) ?? null,
+    }
+    assert.equal(resolveDefaultGstRate(), 12)
+  } finally {
+    globalThis.sessionStorage = origSessionStorage
+  }
+})
+
+test('consolidated GST calculation handles single rate, multi-rate, discounts, exempt items, CGST/SGST, and IGST', () => {
+  // 1. Multiple medicines with the same GST rate
+  const sameRate = calculateConsolidatedMedicineGst([
+    { quantity: 2, unitPrice: 100, gstApplicable: true, gstRate: 12 },
+    { quantity: 1, unitPrice: 50, gstApplicable: true, gstRate: 12 },
+  ])
+  assert.equal(sameRate.medicineSubtotal, 250)
+  assert.equal(sameRate.taxableAmount, 250)
+  assert.equal(sameRate.gstAmount, 30)
+  assert.equal(sameRate.cgstAmount, 15)
+  assert.equal(sameRate.sgstAmount, 15)
+  assert.equal(sameRate.igstAmount, 0)
+  assert.equal(sameRate.grandTotal, 280)
+
+  // 2. Medicines with different GST rates + zero-GST exempt item (no arbitrary single % applied)
+  const mixed = calculateConsolidatedMedicineGst([
+    { quantity: 1, unitPrice: 200, gstApplicable: true, gstRate: 5 },
+    { quantity: 1, unitPrice: 100, gstApplicable: true, gstRate: 18 },
+    { quantity: 1, unitPrice: 100, gstApplicable: false, gstRate: 0 },
+  ])
+  assert.equal(mixed.medicineSubtotal, 400)
+  assert.equal(mixed.taxableAmount, 400)
+  assert.equal(mixed.gstAmount, 28) // 10 + 18 + 0
+  assert.deepEqual(mixed.baseLines, [200, 100, 100])
+  assert.equal(mixed.grandTotal, 428)
+
+  // 3. Discounted bill matching prompt example (1000 - 50 = 950 taxable, 10% = 95 GST, 1045 total)
+  const discounted = calculateConsolidatedMedicineGst(
+    [{ quantity: 10, unitPrice: 100, gstApplicable: true, gstRate: 10 }],
+    { discount: 50 }
+  )
+  assert.equal(discounted.medicineSubtotal, 1000)
+  assert.equal(discounted.discount, 50)
+  assert.equal(discounted.taxableAmount, 950)
+  assert.equal(discounted.gstAmount, 95)
+  assert.equal(discounted.cgstAmount, 47.5)
+  assert.equal(discounted.sgstAmount, 47.5)
+  assert.equal(discounted.grandTotal, 1045)
+
+  // 4. IGST mode puts full consolidated GST into IGST and leaves CGST/SGST 0
+  const igstBill = calculateConsolidatedMedicineGst(
+    [{ quantity: 1, unitPrice: 1000, gstApplicable: true, gstRate: 18 }],
+    { igst: true }
+  )
+  assert.equal(igstBill.gstAmount, 180)
+  assert.equal(igstBill.igstAmount, 180)
+  assert.equal(igstBill.cgstAmount, 0)
+  assert.equal(igstBill.sgstAmount, 0)
+  assert.equal(igstBill.grandTotal, 1180)
+
+  // 5. Receipt / bill summary helper reuses authoritative backend totals and derives taxable amount cleanly
+  const receiptSummary = buildConsolidatedBillSummary({
+    invoice: {
+      subTotal: 1000,
+      discount: 50,
+      cgstAmount: 47.5,
+      sgstAmount: 47.5,
+      igstAmount: 0,
+      gstAmount: 95,
+      grandTotal: 1045,
+    },
+  }, { grandTotal: 1045, paidAmount: 1045, balanceDue: 0 })
+  assert.equal(receiptSummary.medicineSubtotal, 1000)
+  assert.equal(receiptSummary.discount, 50)
+  assert.equal(receiptSummary.taxableAmount, 950)
+  assert.equal(receiptSummary.gstAmount, 95)
+  assert.equal(receiptSummary.taxSplitText.includes('CGST') && receiptSummary.taxSplitText.includes('SGST'), true)
+  assert.equal(receiptSummary.grandTotal, 1045)
+
+  assert.equal(itemBaseAmount({ rate: 100, quantity: 2, discount: 10, total: 228 }), 190)
 })
 
 

@@ -309,3 +309,84 @@
 }
 .settings-layout-container, .settings-layout-container > * { min-width: 0; }
 .settings-tabs > * { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+
+/* Admin Pharmacy Logo Settings */
+.admin-logo-intro { margin: -4px 0 16px; color: var(--pms-muted, #64748b); font-size: 13px; line-height: 1.55; }
+.admin-logo-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 20px;
+  padding: 18px;
+  border: 1px solid var(--pms-border, #e2e8f0);
+  border-radius: 12px;
+  background: var(--pms-page-bg, #f8fafc);
+}
+.admin-logo-preview-box {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  flex: 0 0 auto;
+  border-radius: 12px;
+  border: 1px dashed var(--pms-border, #cbd5e1);
+  background:
+    linear-gradient(45deg, rgba(148, 163, 184, 0.14) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(148, 163, 184, 0.14) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.14) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.14) 75%),
+    var(--pms-surface, #ffffff);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.admin-logo-preview-box.has-image {
+  width: auto;
+  height: auto;
+  flex: 0 1 auto;
+  max-width: min(260px, 100%);
+  max-height: 116px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-style: solid;
+  border-radius: 10px;
+}
+.admin-logo-preview-box img {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  display: block;
+  object-fit: contain;
+}
+.admin-logo-default-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--pms-gradient, var(--pms-accent-strong, #007d79));
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+}
+.admin-logo-meta { flex: 1 1 260px; min-width: 0; display: grid; gap: 7px; }
+.admin-logo-status-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.admin-logo-filename { color: var(--pms-text, #0f172a); font-size: 14px; font-weight: 700; word-break: break-word; }
+.admin-logo-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; background: var(--pms-surface, #fff); border: 1px solid var(--pms-border, #cbd5e1); color: var(--pms-muted, #475569); font-size: 11px; font-weight: 700; }
+.admin-logo-badge.is-saved { background: color-mix(in srgb, #10b981 12%, var(--pms-surface, #fff)); border-color: color-mix(in srgb, #10b981 35%, transparent); color: #047857; }
+.admin-logo-badge.is-pending { background: color-mix(in srgb, #f59e0b 14%, var(--pms-surface, #fff)); border-color: color-mix(in srgb, #f59e0b 40%, transparent); color: #b45309; }
+.admin-logo-details { margin: 0; color: var(--pms-muted, #475569); font-size: 12px; font-weight: 600; }
+.admin-logo-hint { margin: 0; color: var(--pms-muted, #64748b); font-size: 12px; line-height: 1.5; }
+.admin-logo-error { margin: 0; padding: 8px 12px; border-radius: 8px; border: 1px solid #fecaca; background: #fef2f2; color: #b91c1c; font-size: 12px; font-weight: 600; }
+.admin-logo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.admin-logo-btn { min-height: 38px; padding: 0 16px; border-radius: 9px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; transition: filter 0.16s ease, background-color 0.16s ease; }
+.admin-logo-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.admin-logo-upload { border: 1px solid var(--pms-accent-strong, #007d79); background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 10%, var(--pms-surface, #fff)); color: var(--pms-accent-strong, #007d79); }
+.admin-logo-remove { border: 1px solid #fecaca; background: #fff5f5; color: #b91c1c; }
+.admin-logo-btn:hover:not(:disabled) { filter: brightness(0.96); }
+@media (max-width: 640px) {
+  .admin-logo-card { flex-direction: column; align-items: flex-start; }
+  .admin-logo-meta { flex: 1 1 auto; width: 100%; }
+}

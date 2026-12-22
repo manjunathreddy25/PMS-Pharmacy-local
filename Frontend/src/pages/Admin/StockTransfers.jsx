@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import RowActions from '../../components/RowActions'
+import { checkBatchEligibility } from '../../components/expiryAlertModel'
 import AdminLayout from './AdminLayout'
 import {
   changeStockTransferStatus,
@@ -865,6 +866,17 @@ export default function StockTransfers() {
     const batch = (createForm.batchNo || '').trim()
     if (!batch) {
       errs.batchNo = 'Batch Number is required.'
+    } else {
+      const matchedOpt = batchOptions.find((opt) =>
+        opt.batchNo.toLowerCase() === batch.toLowerCase() &&
+        (!medName || !opt.medicineName || opt.medicineName.toLowerCase() === medName.toLowerCase())
+      )
+      if (matchedOpt) {
+        const eligibility = checkBatchEligibility({ batchNumber: matchedOpt.batchNo, medicineName: matchedOpt.medicineName, expiryDate: matchedOpt.expiryDate }, { allowExpiringToday: false })
+        if (!eligibility.eligible) {
+          errs.batchNo = eligibility.reason
+        }
+      }
     }
 
     const qtyStr = String(createForm.quantity || '').trim()
@@ -1826,6 +1838,12 @@ export default function StockTransfers() {
                                     className={`transfer-combobox-option ${isSelected ? 'is-selected' : ''}`}
                                     onMouseDown={(e) => {
                                       e.preventDefault()
+                                      const eligibility = checkBatchEligibility({ batchNumber: opt.batchNo, medicineName: opt.medicineName, expiryDate: opt.expiryDate }, { allowExpiringToday: false })
+                                      if (!eligibility.eligible) {
+                                        setCreateErrors(prev => ({ ...prev, batchNo: eligibility.reason }))
+                                        showToast(eligibility.reason, 'error')
+                                        return
+                                      }
                                       setCreateForm(prev => ({
                                         ...prev,
                                         batchNo: opt.batchNo,
@@ -1840,9 +1858,13 @@ export default function StockTransfers() {
                                       setCreateBatchDropdownOpen(false)
                                     }}
                                   >
-                                    <div className="transfer-combobox-option-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                    <div className="transfer-combobox-option-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                                       <span>{opt.batchNo}</span>
-                                      {opt.isDirectMatch && (
+                                      {!checkBatchEligibility({ batchNumber: opt.batchNo, medicineName: opt.medicineName, expiryDate: opt.expiryDate }, { allowExpiringToday: false }).eligible ? (
+                                        <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '999px', background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca' }}>
+                                          Expired / Restricted
+                                        </span>
+                                      ) : opt.isDirectMatch ? (
                                         <span style={{
                                           fontSize: '10px',
                                           fontWeight: 700,
@@ -1854,7 +1876,7 @@ export default function StockTransfers() {
                                         }}>
                                           Matches Selected Medicine
                                         </span>
-                                      )}
+                                      ) : null}
                                     </div>
                                     <div className="transfer-combobox-option-meta">
                                       {opt.medicineName && <span>Medicine: <strong>{opt.medicineName}</strong></span>}

@@ -82,6 +82,11 @@ public class User
     [MaxLength(64)]
     public string? Role { get; set; }
 
+    public int? AssignedRoleId { get; set; }
+
+    [MaxLength(100)]
+    public string? AssignedRoleName { get; set; }
+
     // =====================================================
     // DOCTOR LINK
     // =====================================================

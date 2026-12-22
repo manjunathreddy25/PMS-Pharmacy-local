@@ -1,0 +1,7 @@
+.subscription-plan-details { margin: 16px 0; padding: 16px; border: 1px solid var(--pms-border, #dbe5eb); border-radius: 12px; background: var(--pms-surface, #fff); font-size: 14px; }
+.subscription-plan-details dl { margin: 0; }
+.subscription-plan-details dl > div { padding: 9px 0; border-bottom: 1px solid var(--pms-border, #dbe5eb); }
+.subscription-plan-details dt { color: var(--pms-muted, #64748b); font-size: 12px; font-weight: 600; }
+.subscription-plan-details dd { margin: 4px 0 0; font-weight: 700; color: var(--pms-text, #243247); overflow-wrap: anywhere; }
+.subscription-plan-details small { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--pms-muted, #64748b); }
+.subscription-plan-details > p { margin: 12px 0 0; font-size: 12px; line-height: 1.5; color: var(--pms-muted, #64748b); }

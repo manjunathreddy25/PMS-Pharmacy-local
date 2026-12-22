@@ -28,13 +28,9 @@ function AuthLayout({ title, subtitle, children, footer, hideThemePicker = false
             <PmsBrandLogo
               className="auth-brand-mark"
               alt={`${appName} logo`}
-              maxWidth={124}
-              maxHeight={48}
+              maxWidth={220}
+              maxHeight={64}
             />
-            <div>
-              <strong>{appName}</strong>
-              <span>Pharmacy Management System</span>
-            </div>
           </div>
           <p className="auth-kicker">Connected pharmacy operations</p>
           <h1>Manage Your<br />Pharmacy Operations<br /><em>Seamlessly</em></h1>
@@ -56,12 +52,14 @@ function AuthLayout({ title, subtitle, children, footer, hideThemePicker = false
 
       <div className="auth-card auth-card--login-compact">
         <div className="auth-theme-control" hidden={hideThemePicker}><ThemeToggle /></div>
-        <PmsBrandLogo
-          className="auth-logo"
-          alt={`${appName} logo`}
-          maxWidth={112}
-          maxHeight={48}
-        />
+        {!isLogin ? (
+          <PmsBrandLogo
+            className="auth-logo"
+            alt={`${appName} logo`}
+            maxWidth={112}
+            maxHeight={48}
+          />
+        ) : null}
         <h2>{title}</h2>
         <p className="subtitle">{subtitle}</p>
 

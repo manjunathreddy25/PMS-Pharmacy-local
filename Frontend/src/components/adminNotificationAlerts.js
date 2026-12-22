@@ -2,12 +2,14 @@ import {
   getExpiredInventory,
   getLowStockInventory,
   getNearExpiryInventory,
+  getNearExpiryInventoryDetails,
   getOutOfStockInventory,
   getPharmacyAlerts,
   listPurchaseOrders,
   listStockTransfers,
 } from '../config/api'
 import { hasPermission, readAdminPermissions } from '../config/permissions'
+import { expiryDateIso, normalizeExpiryNotificationType } from './expiryAlertModel'
 
 function readTenantNames() {
   if (typeof window === 'undefined') return { pharmacyName: '', branchName: '' }
@@ -70,7 +72,8 @@ export function inferBackendNotificationMeta(item = {}, rawItem = {}) {
   const src = { ...rawItem, ...item }
   const titleLower = String(src.title || '').toLowerCase()
   const msgLower = String(src.message || '').toLowerCase()
-  const typeLower = String(src.category || src.alertType || src.type || src.notificationType || '').toLowerCase()
+  const rawType = String(src.notificationType || src.NotificationType || src.category || src.alertType || src.type || '').trim()
+  const typeLower = rawType.toLowerCase()
 
   let category = 'system'
   if (typeLower.includes('expiry') || typeLower.includes('expired') || titleLower.includes('expir') || msgLower.includes('expir')) {
@@ -83,16 +86,34 @@ export function inferBackendNotificationMeta(item = {}, rawItem = {}) {
     category = 'stock-transfers'
   }
 
+  const daysRemaining = src.daysRemaining ?? src.DaysRemaining ?? src.daysLeft ?? src.DaysLeft ?? src.daysToExpiry ?? src.DaysToExpiry ?? null
+  const normalizedExpiryType = category === 'expiry' ? normalizeExpiryNotificationType(rawType, daysRemaining) : ''
+
   const rawSeverity = String(src.severity || src.Severity || src.priority || '').toLowerCase()
   let severity = 'normal'
-  if (rawSeverity === 'critical' || titleLower.includes('expired') || titleLower.includes('out of stock') || msgLower.includes('out of stock')) {
+  if (
+    rawSeverity === 'critical' ||
+    normalizedExpiryType === 'MEDICINE_EXPIRED' ||
+    normalizedExpiryType === 'MEDICINE_EXPIRING_TODAY' ||
+    titleLower.includes('expired') ||
+    titleLower.includes('out of stock') ||
+    msgLower.includes('out of stock')
+  ) {
     severity = 'critical'
   } else if (rawSeverity === 'high' || titleLower.includes('low stock') || titleLower.includes('near expiry') || titleLower.includes('overdue') || titleLower.includes('failed') || category === 'stock' || category === 'expiry') {
     severity = 'high'
   }
 
+  const expiryViewTarget =
+    normalizedExpiryType === 'MEDICINE_EXPIRED'
+      ? 'expired'
+      : normalizedExpiryType === 'MEDICINE_EXPIRING_TODAY'
+        ? 'expiring-today'
+        : 'expiring-soon'
+
   return {
     category,
+    ...(normalizedExpiryType ? { notificationType: normalizedExpiryType } : {}),
     severity,
     medicineName: src.medicineName || src.MedicineName || src.medicine || src.Medicine || '',
     medicineCode: src.medicineCode || src.MedicineCode || src.code || '',
@@ -102,7 +123,7 @@ export function inferBackendNotificationMeta(item = {}, rawItem = {}) {
     availableQuantity: src.availableQuantity ?? src.AvailableQuantity ?? src.availableStock ?? src.AvailableStock ?? src.currentStock ?? null,
     minimumStock: src.minimumStock ?? src.MinimumStock ?? src.minStock ?? src.reorderLevel ?? src.ReorderLevel ?? null,
     expiryDate: src.expiryDate || src.ExpiryDate ? formatDateIso(src.expiryDate || src.ExpiryDate) : '',
-    daysRemaining: src.daysRemaining ?? src.DaysRemaining ?? src.daysLeft ?? src.DaysLeft ?? null,
+    daysRemaining,
     purchaseOrderNumber: src.purchaseOrderNumber || src.PurchaseOrderNumber || src.orderNumber || src.OrderNumber || src.poNumber || '',
     transferNumber: src.transferNumber || src.TransferNumber || src.transferNo || '',
     emailDeliveryStatus: resolveEmailDeliveryLabel(src),
@@ -111,6 +132,7 @@ export function inferBackendNotificationMeta(item = {}, rawItem = {}) {
       : category === 'stock'
       ? (severity === 'critical' ? 'out' : 'low')
       : '',
+    expiryViewTarget,
   }
 }
 
@@ -128,10 +150,11 @@ export async function fetchAdminOperationalAlerts({ scope = 'all', signal } = {}
 
   const tenant = readTenantNames()
 
-  const [lowRes, outRes, nearRes, expRes, alertsRes, poRes, trfRes] = await Promise.allSettled([
+  const [lowRes, outRes, nearRes, nearDetailsRes, expRes, alertsRes, poRes, trfRes] = await Promise.allSettled([
     wantStock ? getLowStockInventory({ authRole: 'pharmacyAdmin', signal }) : Promise.resolve(null),
     wantStock ? getOutOfStockInventory({ authRole: 'pharmacyAdmin', signal }) : Promise.resolve(null),
     wantExpiry ? getNearExpiryInventory({ authRole: 'pharmacyAdmin', signal }) : Promise.resolve(null),
+    wantExpiry ? getNearExpiryInventoryDetails({ days: 30 }, { authRole: 'pharmacyAdmin', signal }).catch(() => null) : Promise.resolve(null),
     wantExpiry ? getExpiredInventory({ authRole: 'pharmacyAdmin', signal }) : Promise.resolve(null),
     (wantStock || wantExpiry) ? getPharmacyAlerts({ authRole: 'pharmacyAdmin', signal }).catch(() => null) : Promise.resolve(null),
     wantPO ? listPurchaseOrders({}, { authRole: 'pharmacyAdmin', signal }) : Promise.resolve(null),
@@ -210,72 +233,82 @@ export async function fetchAdminOperationalAlerts({ scope = 'all', signal } = {}
     }
   }
 
-  // 3. Expired Batches -> Critical
+  // 3. Expired Batches -> Critical (MEDICINE_EXPIRED)
   if (expRes.status === 'fulfilled' && expRes.value) {
     for (const item of unwrapArray(expRes.value)) {
       const medName = item.medicineName ?? item.MedicineName ?? item.name ?? 'Medicine'
       const medCode = item.medicineCode ?? item.MedicineCode ?? item.code ?? ''
       const batchNo = item.batchNumber ?? item.BatchNumber ?? item.batchNo ?? ''
-      const expDate = formatDateIso(item.expiryDate ?? item.ExpiryDate)
+      const expDate = expiryDateIso(item) || formatDateIso(item.expiryDate ?? item.ExpiryDate)
       const daysLeft = computeDaysLeft(expDate, item.daysLeft ?? item.DaysLeft)
       const qty = item.remainingQuantity ?? item.RemainingQuantity ?? item.quantity ?? item.availableStock ?? null
+      const branchLabel = item.branchName || tenant.branchName
       addAlert({
         id: `op-exp-${item.id ?? item.batchId ?? `${medName}-${batchNo}`}`,
         isOperationalAlert: true,
         category: 'expiry',
+        notificationType: 'MEDICINE_EXPIRED',
         severity: 'critical',
         status: 'live',
-        title: `Expired Medicine: ${medName}`,
-        message: `Batch ${batchNo || 'N/A'} expired${expDate ? ` on ${expDate}` : ''}.`,
+        title: `Medicine Expired: ${medName}`,
+        message: `${medName}${batchNo ? `, batch ${batchNo},` : ''} expired${expDate ? ` on ${expDate}` : ''}.${branchLabel ? ` ${branchLabel} has ${qty ?? 0} units remaining.` : ''}`,
         medicineName: medName,
         medicineCode: medCode,
         batchNumber: batchNo,
         pharmacyName: item.pharmacyName || tenant.pharmacyName,
-        branchName: item.branchName || tenant.branchName,
+        branchName: branchLabel,
         availableQuantity: qty,
         expiryDate: expDate,
         daysRemaining: daysLeft,
         createdAt: expDate || '',
         stockViewTarget: 'expired',
+        expiryViewTarget: 'expired',
         searchTerm: batchNo || medName,
         emailDeliveryStatus: resolveEmailDeliveryLabel(item),
       })
     }
   }
 
-  // 4. Near Expiry Batches -> High
-  if (nearRes.status === 'fulfilled' && nearRes.value) {
-    for (const item of unwrapArray(nearRes.value)) {
-      const medName = item.medicineName ?? item.MedicineName ?? item.name ?? 'Medicine'
-      const medCode = item.medicineCode ?? item.MedicineCode ?? item.code ?? ''
-      const batchNo = item.batchNumber ?? item.BatchNumber ?? item.batchNo ?? ''
-      const expDate = formatDateIso(item.expiryDate ?? item.ExpiryDate)
-      const daysLeft = computeDaysLeft(expDate, item.daysLeft ?? item.DaysLeft)
-      const isAlreadyExpired = daysLeft !== null && daysLeft <= 0
-      const qty = item.remainingQuantity ?? item.RemainingQuantity ?? item.quantity ?? item.availableStock ?? null
-      addAlert({
-        id: `op-${isAlreadyExpired ? 'exp' : 'near'}-${item.batchId ?? item.id ?? `${medName}-${batchNo}`}`,
-        isOperationalAlert: true,
-        category: 'expiry',
-        severity: isAlreadyExpired ? 'critical' : 'high',
-        status: 'live',
-        title: `${isAlreadyExpired ? 'Expired Medicine' : 'Near Expiry'}: ${medName}`,
-        message: `Batch ${batchNo || 'N/A'} ${isAlreadyExpired ? 'has expired' : `expires in ${daysLeft ?? '?'} day(s)`}${expDate ? ` (${expDate})` : ''}.`,
-        medicineName: medName,
-        medicineCode: medCode,
-        batchNumber: batchNo,
-        pharmacyName: item.pharmacyName || tenant.pharmacyName,
-        branchName: item.branchName || tenant.branchName,
-        availableQuantity: qty,
-        minimumStock: item.minimumStock ?? item.MinimumStock ?? null,
-        expiryDate: expDate,
-        daysRemaining: daysLeft,
-        createdAt: expDate || '',
-        stockViewTarget: isAlreadyExpired ? 'expired' : 'near',
-        searchTerm: batchNo || medName,
-        emailDeliveryStatus: resolveEmailDeliveryLabel(item),
-      })
-    }
+  // 4. Near Expiry Batches -> High (MEDICINE_EXPIRING_SOON) or Critical (MEDICINE_EXPIRING_TODAY)
+  const nearItems = [
+    ...(nearRes.status === 'fulfilled' && nearRes.value ? unwrapArray(nearRes.value) : []),
+    ...(nearDetailsRes.status === 'fulfilled' && nearDetailsRes.value ? unwrapArray(nearDetailsRes.value) : []),
+  ]
+  for (const item of nearItems) {
+    const medName = item.medicineName ?? item.MedicineName ?? item.name ?? 'Medicine'
+    const medCode = item.medicineCode ?? item.MedicineCode ?? item.code ?? ''
+    const batchNo = item.batchNumber ?? item.BatchNumber ?? item.batchNo ?? ''
+    const expDate = expiryDateIso(item) || formatDateIso(item.expiryDate ?? item.ExpiryDate)
+    const daysLeft = computeDaysLeft(expDate, item.daysLeft ?? item.DaysLeft)
+    const isExpired = daysLeft !== null && daysLeft < 0
+    const isToday = daysLeft === 0
+    const notificationType = isExpired ? 'MEDICINE_EXPIRED' : isToday ? 'MEDICINE_EXPIRING_TODAY' : 'MEDICINE_EXPIRING_SOON'
+    const qty = item.remainingQuantity ?? item.RemainingQuantity ?? item.quantity ?? item.availableStock ?? null
+    const branchLabel = item.branchName || tenant.branchName
+    addAlert({
+      id: `op-${isExpired ? 'exp' : 'near'}-${item.batchId ?? item.id ?? `${medName}-${batchNo}`}`,
+      isOperationalAlert: true,
+      category: 'expiry',
+      notificationType,
+      severity: isExpired || isToday ? 'critical' : 'high',
+      status: 'live',
+      title: `${isExpired ? 'Medicine Expired' : isToday ? 'Expiring Today' : 'Near Expiry'}: ${medName}`,
+      message: `${medName}${batchNo ? `, batch ${batchNo},` : ''} ${isExpired ? 'expired' : isToday ? 'expires today' : `expires in ${daysLeft ?? '?'} day(s)`}${expDate ? ` (${expDate})` : ''}.${branchLabel ? ` ${branchLabel} has ${qty ?? 0} units remaining.` : ''}`,
+      medicineName: medName,
+      medicineCode: medCode,
+      batchNumber: batchNo,
+      pharmacyName: item.pharmacyName || tenant.pharmacyName,
+      branchName: branchLabel,
+      availableQuantity: qty,
+      minimumStock: item.minimumStock ?? item.MinimumStock ?? null,
+      expiryDate: expDate,
+      daysRemaining: daysLeft,
+      createdAt: expDate || '',
+      stockViewTarget: isExpired ? 'expired' : 'near',
+      expiryViewTarget: isExpired ? 'expired' : isToday ? 'expiring-today' : 'expiring-soon',
+      searchTerm: batchNo || medName,
+      emailDeliveryStatus: resolveEmailDeliveryLabel(item),
+    })
   }
 
   // 5. Fallback /api/pharmacy/alerts (only items not already added above)
@@ -374,4 +407,62 @@ export async function fetchAdminOperationalAlerts({ scope = 'all', signal } = {}
 
   const severityOrder = { critical: 0, high: 1, normal: 2 }
   return Array.from(deduped.values()).sort((a, b) => (severityOrder[a.severity] ?? 2) - (severityOrder[b.severity] ?? 2))
+}
+
+export async function fetchPharmacistExpiryAlerts({ signal } = {}) {
+  let assignment
+  try {
+    assignment = JSON.parse(sessionStorage.getItem('pharmacistAssignment') || localStorage.getItem('pharmacistAssignment') || '{}')
+  } catch {
+    assignment = {}
+  }
+  const pharmacyName = assignment?.pharmacyName || ''
+  const branchName = assignment?.branchName || assignment?.name || ''
+
+  const [expRes, nearRes] = await Promise.allSettled([
+    getExpiredInventory({ authRole: 'pharmacist', signal }),
+    getNearExpiryInventoryDetails({ days: 30 }, { authRole: 'pharmacist', signal }),
+  ])
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+
+  const deduped = new Map()
+  const ingest = (item, expiredHint) => {
+    const qty = Number(item.remainingQuantity ?? item.RemainingQuantity ?? item.quantity ?? item.availableStock ?? 0)
+    if (!Number.isFinite(qty) || qty <= 0) return
+    const medName = item.medicineName ?? item.MedicineName ?? item.name ?? 'Medicine'
+    const batchNo = item.batchNumber ?? item.BatchNumber ?? item.batchNo ?? ''
+    const expDate = expiryDateIso(item) || formatDateIso(item.expiryDate ?? item.ExpiryDate)
+    const daysLeft = computeDaysLeft(expDate, item.daysLeft ?? item.DaysLeft)
+    const isExpired = expiredHint || (daysLeft !== null && daysLeft < 0)
+    const isToday = !isExpired && daysLeft === 0
+    const notificationType = isExpired ? 'MEDICINE_EXPIRED' : isToday ? 'MEDICINE_EXPIRING_TODAY' : 'MEDICINE_EXPIRING_SOON'
+    const key = `op-${isExpired ? 'exp' : 'near'}-${item.id ?? item.batchId ?? `${medName}-${batchNo}`}`
+    if (deduped.has(key)) return
+    deduped.set(key, {
+      id: key,
+      isOperationalAlert: true,
+      category: 'expiry',
+      notificationType,
+      severity: isExpired || isToday ? 'critical' : 'high',
+      status: 'live',
+      title: `${isExpired ? 'Medicine Expired' : isToday ? 'Expiring Today' : 'Near Expiry'}: ${medName}`,
+      message: `${medName}${batchNo ? `, batch ${batchNo},` : ''} ${isExpired ? 'expired' : isToday ? 'expires today' : `expires in ${daysLeft ?? '?'} day(s)`}${expDate ? ` (${expDate})` : ''}.${branchName ? ` ${branchName} has ${qty} units remaining.` : ''}`,
+      medicineName: medName,
+      medicineCode: item.medicineCode ?? item.MedicineCode ?? '',
+      batchNumber: batchNo,
+      pharmacyName: item.pharmacyName || pharmacyName,
+      branchName: item.branchName || branchName,
+      availableQuantity: qty,
+      expiryDate: expDate,
+      daysRemaining: daysLeft,
+      createdAt: expDate || '',
+      expiryViewTarget: isExpired ? 'expired' : isToday ? 'expiring-today' : 'expiring-soon',
+      searchTerm: batchNo || medName,
+    })
+  }
+
+  if (expRes.status === 'fulfilled' && expRes.value) unwrapArray(expRes.value).forEach((item) => ingest(item, true))
+  if (nearRes.status === 'fulfilled' && nearRes.value) unwrapArray(nearRes.value).forEach((item) => ingest(item, false))
+
+  return Array.from(deduped.values()).sort((a, b) => (a.daysRemaining ?? 999) - (b.daysRemaining ?? 999))
 }

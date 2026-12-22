@@ -302,6 +302,19 @@ public class PharmacyPermissionChecker
             "settings"
                 => "Settings",
 
+            // Roles & Permissions
+            "role" or
+            "roles" or
+            "permissions" or
+            "roles & permissions" or
+            "roles and permissions"
+                => "Roles & Permissions",
+
+            // Pharmacies
+            "pharmacy" or
+            "pharmacies"
+                => "Pharmacies",
+
             // If exact module is already being used,
             // preserve it.
             _ => module.Trim()

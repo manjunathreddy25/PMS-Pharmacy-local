@@ -281,19 +281,26 @@
 }
 
 .admins-primary-button {
-  border: 0;
-  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  border: 1px solid var(--pms-accent, #0bb5aa);
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
   color: #fff;
-  border-radius: 12px;
-  height: 48px;
-  padding: 0 18px;
-  font-size: 0.96rem;
-  font-weight: 700;
+  border-radius: var(--btn-radius-md, 9px);
+  min-height: var(--btn-height-md, 38px);
+  padding: 0 16px;
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 7px;
   cursor: pointer;
-  box-shadow: 0 18px 30px rgba(37, 99, 235, 0.2);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 22%, transparent);
+  transition: var(--btn-transition, all 0.16s ease);
+}
+
+.admins-primary-button:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
 }
 
 .admins-toolbar {
@@ -538,22 +545,22 @@
 }
 
 .admin-action-button {
-  width: 30px;
-  height: 30px;
-  border: 1px solid #dfeaf6;
-  border-radius: 8px;
-  background: #fff;
-  color: #2f6de7;
+  width: var(--btn-icon-btn-size, 32px);
+  height: var(--btn-icon-btn-size, 32px);
+  border: 1px solid var(--pms-border, #dfeaf6);
+  border-radius: var(--btn-radius-sm, 8px);
+  background: var(--pms-surface, #fff);
+  color: var(--pms-accent-strong, #007d79);
   cursor: pointer;
-  display: grid;
+  display: inline-grid;
   place-items: center;
-  transition: 0.2s ease;
+  transition: var(--btn-transition, all 0.16s ease);
   padding: 0;
 }
 
 .admin-action-button svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   stroke: currentColor;
   fill: none;
   stroke-width: 2;
@@ -562,34 +569,38 @@
 }
 
 .admin-action-button.view {
-  color: #18a0fb;
-  background: #ebf7ff;
+  color: var(--btn-info-text, #0369a1);
+  background: var(--btn-info-soft, #e0f2fe);
+  border-color: var(--btn-info-border, #bae6fd);
 }
 
 .admin-action-button.edit {
-  color: #0f766e;
-  background: #edfdf9;
+  color: var(--btn-success-text, #047857);
+  background: var(--btn-success-soft, #ecfdf5);
+  border-color: var(--btn-success-border, #a7f3d0);
 }
 
 .admin-action-button.assign {
-  color: #f59e0b;
-  background: #fff8eb;
+  color: var(--btn-warning-text, #b45309);
+  background: var(--btn-warning-soft, #fffbeb);
+  border-color: var(--btn-warning-border, #fde68a);
 }
 
 .admin-action-button.danger {
-  color: #ef4444;
-  background: #fff0f0;
+  color: var(--btn-danger-text, #dc2626);
+  background: var(--btn-danger-soft, #fef2f2);
+  border-color: var(--btn-danger-border, #fecaca);
 }
 
-.admin-action-button:hover {
+.admin-action-button:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 8px 16px rgba(37, 99, 235, 0.08);
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 16%, transparent);
 }
 
-.admin-action-button.danger:hover {
-  background: #ffe9e9;
-  border-color: #fecaca;
-  color: var(--admins-danger);
+.admin-action-button.danger:hover:not(:disabled) {
+  background: var(--btn-danger-hover, #dc2626);
+  border-color: var(--btn-danger-hover, #dc2626);
+  color: #ffffff;
 }
 
 .admins-empty-cell {
@@ -864,26 +875,38 @@
 
 .admins-cancel-button,
 .admins-submit-button {
-  height: 46px;
-  border-radius: 12px;
-  font-weight: 700;
-  font-size: 0.95rem;
+  min-height: var(--btn-height-md, 38px);
+  border-radius: var(--btn-radius-md, 9px);
+  font-weight: var(--btn-font-weight, 600);
+  font-size: var(--btn-font-size-md, 13px);
   cursor: pointer;
+  transition: var(--btn-transition, all 0.16s ease);
 }
 
 .admins-cancel-button {
-  border: 1px solid var(--admins-border);
-  background: #fff;
-  color: var(--admins-text);
-  padding: 0 18px;
+  border: 1px solid var(--pms-border, #cbd5e1);
+  background: var(--pms-surface, #fff);
+  color: var(--pms-text, #1e293b);
+  padding: 0 16px;
+}
+
+.admins-cancel-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
 }
 
 .admins-submit-button {
-  border: 0;
-  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  border: 1px solid var(--pms-accent, #0bb5aa);
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
   color: white;
-  padding: 0 22px;
-  box-shadow: 0 18px 30px rgba(37, 99, 235, 0.2);
+  padding: 0 18px;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 22%, transparent);
+}
+
+.admins-submit-button:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
 }
 
 .admins-page-shell .admins-content {

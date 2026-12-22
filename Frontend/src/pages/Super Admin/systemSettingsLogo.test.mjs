@@ -218,7 +218,7 @@ test('browser: Super Admin System Settings logo upload, validation, persistence,
     await waitFor("document.querySelector('.settings-logo-preview-box img') && document.querySelector('.settings-logo-filename')?.textContent.includes('pharmacy-transparent.png')")
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.settings-logo-preview-box img')).objectFit"), 'contain')
     assert.equal(await evaluate("document.querySelector('.settings-logo-preview-box').getBoundingClientRect().width > 100"), true)
-    await clickButton('Save Logo')
+    await clickButton('Save Logo Settings')
     await waitFor("document.querySelector('.super-admin-brand-mark img') && document.querySelector('.settings-logo-badge.is-saved')")
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.super-admin-brand-mark img')).objectFit"), 'contain')
     assert.equal(await evaluate("localStorage.getItem('pms_app_logo_meta')?.includes('data:image')"), false)
@@ -228,7 +228,7 @@ test('browser: Super Admin System Settings logo upload, validation, persistence,
     // 2. Replace with horizontal 300x100 JPG logo -> container adapts dynamically to ~3:1 without fixed square cap
     await uploadCanvasLogo('horizontal-brand.jpg', 'image/jpeg', false, 300, 100)
     await waitFor("document.querySelector('.settings-logo-filename')?.textContent.includes('horizontal-brand.jpg')")
-    await clickButton('Save Logo')
+    await clickButton('Save Logo Settings')
     await waitFor("document.querySelector('.settings-logo-badge.is-saved') && document.querySelector('.super-admin-brand-mark img')?.alt.includes('horizontal-brand.jpg')")
     const hPreviewRect = await evaluate("document.querySelector('.settings-logo-preview-box').getBoundingClientRect().toJSON()")
     const hSidebarRect = await evaluate("document.querySelector('.super-admin-brand-mark').getBoundingClientRect().toJSON()")
@@ -239,7 +239,7 @@ test('browser: Super Admin System Settings logo upload, validation, persistence,
     // Vertical 100x300 WEBP logo -> container adapts vertically without square cropping
     await uploadCanvasLogo('vertical-brand.webp', 'image/webp', false, 100, 300)
     await waitFor("document.querySelector('.settings-logo-filename')?.textContent.includes('vertical-brand.webp')")
-    await clickButton('Save Logo')
+    await clickButton('Save Logo Settings')
     await waitFor("document.querySelector('.settings-logo-badge.is-saved') && document.querySelector('.super-admin-brand-mark img')?.alt.includes('vertical-brand.webp')")
     const vPreviewRect = await evaluate("document.querySelector('.settings-logo-preview-box').getBoundingClientRect().toJSON()")
     const vSidebarRect = await evaluate("document.querySelector('.super-admin-brand-mark').getBoundingClientRect().toJSON()")
@@ -249,7 +249,7 @@ test('browser: Super Admin System Settings logo upload, validation, persistence,
     // High-res 447x447 square PNG logo -> scales cleanly in preview and sidebar
     await uploadCanvasLogo('square-447.png', 'image/png', false, 447, 447)
     await waitFor("document.querySelector('.settings-logo-filename')?.textContent.includes('square-447.png')")
-    await clickButton('Save Logo')
+    await clickButton('Save Logo Settings')
     await waitFor("document.querySelector('.settings-logo-badge.is-saved') && document.querySelector('.super-admin-brand-mark img')?.alt.includes('square-447.png')")
     const sqPreviewRect = await evaluate("document.querySelector('.settings-logo-preview-box').getBoundingClientRect().toJSON()")
     assert.equal(Math.abs(sqPreviewRect.width - sqPreviewRect.height) <= 2, true)
@@ -260,7 +260,7 @@ test('browser: Super Admin System Settings logo upload, validation, persistence,
     const svgBytes = Array.from(new TextEncoder().encode(svgStr))
     await uploadRawBytes(svgBytes, 'safe-logo.svg', 'image/svg+xml')
     await waitFor("document.querySelector('.settings-logo-filename')?.textContent.includes('safe-logo.svg')")
-    await clickButton('Save Logo')
+    await clickButton('Save Logo Settings')
     await waitFor("document.querySelector('.super-admin-brand-mark img')?.alt.includes('safe-logo.svg')")
     assert.equal(await evaluate("Boolean(window.__xss)"), false)
     const svgSidebarRect = await evaluate("document.querySelector('.super-admin-brand-mark').getBoundingClientRect().toJSON()")
@@ -289,21 +289,23 @@ test('browser: Super Admin System Settings logo upload, validation, persistence,
     assert.equal(await evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), true)
     await command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 
-    // 10. Verify all System Settings tabs still work
+    // 10. Verify only the 5 expected System Settings tabs exist (no duplicate Logo Settings tab)
+    const tabLabels = await evaluate("[...document.querySelectorAll('.settings-tabs button')].map(b => b.textContent.trim())")
+    assert.deepEqual(tabLabels, ['General Settings', 'Email Settings', 'SMS Settings', 'Payment Settings', 'Language'])
     for (const tabLabel of ['Email Settings', 'SMS Settings', 'Payment Settings', 'Language', 'General Settings']) {
       await clickButton(tabLabel)
     }
     await waitFor("document.querySelector('#settings-app-logo-title')")
 
-    // 10. Navigate to other dashboards (Super Admin Dashboard, Admin Dashboard, Pharmacist Dashboard)
+    // 10. Verify Super Admin Dashboard shows custom logo while Admin & Pharmacist Dashboards stay unchanged
     await command('Page.navigate', { url: `http://127.0.0.1:${port}/super-admin/dashboard` })
     await waitFor("document.querySelector('.super-admin-brand-mark img')?.alt.includes('safe-logo.svg')")
 
     await command('Page.navigate', { url: `http://127.0.0.1:${port}/admin/dashboard` })
-    await waitFor("document.querySelector('.branch-admin-brand-mark img')?.alt.includes('safe-logo.svg')")
+    await waitFor("document.querySelector('.branch-admin-brand-mark svg') && !document.querySelector('.branch-admin-brand-mark img')")
 
     await command('Page.navigate', { url: `http://127.0.0.1:${port}/pharmacist/dashboard` })
-    await waitFor("document.querySelector('.branch-admin-brand-mark img')?.alt.includes('safe-logo.svg')")
+    await waitFor("document.querySelector('.branch-admin-brand-mark svg') && !document.querySelector('.branch-admin-brand-mark img')")
 
     // 8 & 13. Return to System Settings, Remove Logo -> restores heart-wave icon & persists across refresh
     await command('Page.navigate', { url: `http://127.0.0.1:${port}/super-admin/system-settings` })

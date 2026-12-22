@@ -2,6 +2,7 @@ using AuthDemo.Data;
 using AuthDemo.DTOs;
 using AuthDemo.Models;
 using AuthDemo.Helpers;
+using AuthDemo.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -15,13 +16,16 @@ public class InventoryOperationsController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly IPharmacyRealtimeNotifier? _realtime;
 
     public InventoryOperationsController(
         AppDbContext db,
-        PharmacyPermissionChecker permissionChecker)
+        PharmacyPermissionChecker permissionChecker,
+        IPharmacyRealtimeNotifier? realtime = null)
     {
         _db = db;
         _permissionChecker = permissionChecker;
+        _realtime = realtime;
     }
 
     private async Task<IActionResult?> CheckStockPermission(string action)
@@ -994,5 +998,289 @@ public class InventoryOperationsController : PharmacyApiControllerBase
 
             x.IsQuarantined
         };
+    }
+
+    // =====================================================
+    // QUICK STOCK LOOKUP & ADDITION
+    // GET  /api/pharmacy/inventory/{medicineId}/stock
+    // POST /api/pharmacy/inventory/add-stock
+    // =====================================================
+
+    [HttpGet("/api/pharmacy/inventory/{medicineId:int}/stock")]
+    public async Task<IActionResult> GetMedicineAvailableStock(
+        int medicineId,
+        [FromQuery] int? branchId = null,
+        CancellationToken ct = default)
+    {
+        var permissionError = await CheckStockPermission("View");
+        if (permissionError != null)
+            return permissionError;
+
+        if (medicineId <= 0)
+            return BadRequest(new { success = false, message = "A valid medicineId is required." });
+
+        var targetBranchId = BranchId;
+        if (branchId.HasValue)
+        {
+            if (User.IsInRole("Pharmacist") && branchId.Value != BranchId)
+                return Forbid();
+            if (branchId.Value <= 0)
+                return BadRequest(new { success = false, message = "branchId must be positive." });
+            var validBranch = await _db.Branches.AsNoTracking()
+                .AnyAsync(b => b.Id == branchId.Value && b.PharmacyId == PharmacyId && b.IsActive, ct);
+            if (!validBranch)
+                return NotFound(new { success = false, message = "Branch not found." });
+            targetBranchId = branchId.Value;
+        }
+
+        var medicine = await _db.Medicines.AsNoTracking()
+            .Where(m => m.Id == medicineId && m.PharmacyId == PharmacyId && m.BranchId == targetBranchId && m.IsActive)
+            .Select(m => new { m.Id, m.Name, m.Strength, m.PurchasePrice, m.SellingPrice })
+            .FirstOrDefaultAsync(ct);
+
+        if (medicine == null)
+            return NotFound(new { success = false, message = "Medicine not found for the selected pharmacy and branch." });
+
+        var inventory = await _db.Inventories.AsNoTracking()
+            .Where(i => i.MedicineId == medicineId && i.PharmacyId == PharmacyId && i.BranchId == targetBranchId)
+            .Select(i => new { i.Id, i.AvailableStock, i.CurrentStock, i.ReservedStock })
+            .FirstOrDefaultAsync(ct);
+
+        var latestBatchPrice = inventory == null
+            ? (decimal?)null
+            : await _db.MedicineBatches.AsNoTracking()
+                .Where(b => b.InventoryId == inventory.Id && !b.IsRecalled && !b.IsQuarantined)
+                .OrderByDescending(b => b.CreatedAt)
+                .ThenByDescending(b => b.Id)
+                .Select(b => (decimal?)b.PurchasePrice)
+                .FirstOrDefaultAsync(ct);
+
+        var unitPrice = latestBatchPrice is > 0
+            ? latestBatchPrice.Value
+            : (medicine.PurchasePrice > 0 ? medicine.PurchasePrice : medicine.SellingPrice);
+
+        return Ok(new
+        {
+            success = true,
+            medicineId = medicine.Id,
+            medicineName = medicine.Name,
+            strength = medicine.Strength,
+            availableStock = inventory?.AvailableStock ?? 0,
+            currentStock = inventory?.CurrentStock ?? 0,
+            reservedStock = inventory?.ReservedStock ?? 0,
+            unitPrice
+        });
+    }
+
+    public sealed class QuickAddStockDto
+    {
+        public int MedicineId { get; set; }
+        public int Quantity { get; set; }
+        public decimal? UnitPrice { get; set; }
+        public int? BranchId { get; set; }
+        public string? BatchNumber { get; set; }
+        public DateTime? ExpiryDate { get; set; }
+        public string? Notes { get; set; }
+    }
+
+    [HttpPost("/api/pharmacy/inventory/add-stock")]
+    [Authorize(Roles = "PharmacyAdmin")]
+    public async Task<IActionResult> QuickAddStock(
+        [FromBody] QuickAddStockDto dto,
+        CancellationToken ct = default)
+    {
+        var permissionError = await CheckStockPermission("Create");
+        if (permissionError != null)
+            return permissionError;
+
+        if (dto == null || dto.MedicineId <= 0)
+            return BadRequest(new { success = false, message = "A valid medicineId is required." });
+
+        if (dto.Quantity <= 0)
+            return BadRequest(new { success = false, message = "Stock quantity must be greater than zero." });
+
+        if (dto.UnitPrice.HasValue && dto.UnitPrice.Value < 0)
+            return BadRequest(new { success = false, message = "Unit price cannot be negative." });
+
+        var targetBranchId = BranchId;
+        if (dto.BranchId.HasValue)
+        {
+            if (dto.BranchId.Value <= 0)
+                return BadRequest(new { success = false, message = "branchId must be positive." });
+            var validBranch = await _db.Branches.AsNoTracking()
+                .AnyAsync(b => b.Id == dto.BranchId.Value && b.PharmacyId == PharmacyId && b.IsActive, ct);
+            if (!validBranch)
+                return NotFound(new { success = false, message = "Branch not found." });
+            targetBranchId = dto.BranchId.Value;
+        }
+
+        await using var tx = _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+
+        Medicine? medicine;
+        Inventory? inventory;
+        int previousStock;
+        decimal unitPrice;
+        decimal amount;
+        MedicineBatch? batch;
+        StockTransaction stockTx;
+
+        try
+        {
+            medicine = await _db.Medicines
+                .FirstOrDefaultAsync(m =>
+                    m.Id == dto.MedicineId &&
+                    m.PharmacyId == PharmacyId &&
+                    m.BranchId == targetBranchId &&
+                    m.IsActive, ct);
+
+            if (medicine == null)
+                return NotFound(new { success = false, message = "Medicine not found for the selected pharmacy and branch." });
+
+            var now = DateTime.UtcNow;
+            inventory = await _db.Inventories
+                .FirstOrDefaultAsync(i =>
+                    i.MedicineId == dto.MedicineId &&
+                    i.PharmacyId == PharmacyId &&
+                    i.BranchId == targetBranchId, ct);
+
+            if (inventory == null)
+            {
+                inventory = new Inventory
+                {
+                    PharmacyId = PharmacyId,
+                    BranchId = targetBranchId,
+                    MedicineId = dto.MedicineId,
+                    CurrentStock = 0,
+                    ReservedStock = 0,
+                    AvailableStock = 0,
+                    MinimumStock = 10,
+                    MaximumStock = 500,
+                    ReorderLevel = 20,
+                    LastUpdated = now
+                };
+                _db.Inventories.Add(inventory);
+                await _db.SaveChangesAsync(ct);
+            }
+
+            previousStock = inventory.AvailableStock;
+            unitPrice = dto.UnitPrice ?? (medicine.PurchasePrice > 0 ? medicine.PurchasePrice : medicine.SellingPrice);
+            amount = Math.Round(dto.Quantity * unitPrice, 2, MidpointRounding.AwayFromZero);
+
+            if (!string.IsNullOrWhiteSpace(dto.BatchNumber))
+            {
+                var normalizedBatch = dto.BatchNumber.Trim();
+                batch = await _db.MedicineBatches.FirstOrDefaultAsync(b =>
+                    b.InventoryId == inventory.Id && b.BatchNumber == normalizedBatch, ct);
+            }
+            else
+            {
+                batch = await _db.MedicineBatches
+                    .Where(b => b.InventoryId == inventory.Id && !b.IsRecalled && !b.IsQuarantined && b.ExpiryDate > now.Date)
+                    .OrderByDescending(b => b.ExpiryDate)
+                    .ThenByDescending(b => b.Id)
+                    .FirstOrDefaultAsync(ct);
+            }
+
+            if (batch == null)
+            {
+                var expiry = (dto.ExpiryDate.HasValue && dto.ExpiryDate.Value.Date > now.Date)
+                    ? dto.ExpiryDate.Value.Date
+                    : now.Date.AddYears(1);
+                var batchNum = !string.IsNullOrWhiteSpace(dto.BatchNumber)
+                    ? dto.BatchNumber.Trim()
+                    : $"STK-{now:yyyyMMdd}-{inventory.Id}";
+
+                batch = new MedicineBatch
+                {
+                    InventoryId = inventory.Id,
+                    BatchNumber = batchNum,
+                    ManufactureDate = now.Date,
+                    PurchaseDate = now.Date,
+                    ExpiryDate = expiry,
+                    PurchasePrice = unitPrice,
+                    SellingPrice = medicine.SellingPrice > 0 ? medicine.SellingPrice : unitPrice,
+                    GST = medicine.GST,
+                    QuantityReceived = dto.Quantity,
+                    RemainingQuantity = dto.Quantity,
+                    Notes = dto.Notes?.Trim() ?? string.Empty,
+                    CreatedAt = now
+                };
+                _db.MedicineBatches.Add(batch);
+                await _db.SaveChangesAsync(ct);
+            }
+            else
+            {
+                batch.QuantityReceived += dto.Quantity;
+                batch.RemainingQuantity += dto.Quantity;
+                if (dto.UnitPrice.HasValue && dto.UnitPrice.Value > 0)
+                    batch.PurchasePrice = dto.UnitPrice.Value;
+            }
+
+            inventory.CurrentStock += dto.Quantity;
+            inventory.AvailableStock = inventory.CurrentStock - inventory.ReservedStock;
+            inventory.LastUpdated = now;
+            medicine.StockQuantity = inventory.CurrentStock;
+
+            stockTx = new StockTransaction
+            {
+                PharmacyId = PharmacyId,
+                BranchId = targetBranchId,
+                MedicineId = dto.MedicineId,
+                MedicineBatchId = batch.Id,
+                TransactionType = "StockAdded",
+                Quantity = dto.Quantity,
+                BalanceStock = inventory.CurrentStock,
+                Remarks = string.IsNullOrWhiteSpace(dto.Notes)
+                    ? $"Stock added: previous {previousStock}, added +{dto.Quantity}, resulting {inventory.AvailableStock} @ {unitPrice:F2} (amount {amount:F2})"
+                    : dto.Notes.Trim(),
+                ReferenceType = "QuickAddStock",
+                CreatedByUserId = UserId,
+                TransactionDate = now
+            };
+            _db.StockTransactions.Add(stockTx);
+
+            await _db.SaveChangesAsync(ct);
+            if (tx != null)
+                await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            if (tx != null)
+                await tx.RollbackAsync(ct);
+            return Conflict(new
+            {
+                success = false,
+                code = "STOCK_CONCURRENCY_CONFLICT",
+                message = "Stock changed concurrently. Please refresh and retry.",
+                retryable = true
+            });
+        }
+
+        if (_realtime != null)
+        {
+            try
+            {
+                await _realtime.PublishAsync(PharmacyId, targetBranchId, "InventoryChanged", new { medicineId = dto.MedicineId, availableStock = inventory.AvailableStock }, ct);
+                await _realtime.PublishReportsChangedAsync(PharmacyId, targetBranchId, new[] { "inventory", "stock", "reports" }, ct);
+            }
+            catch { }
+        }
+
+        return Ok(new
+        {
+            success = true,
+            medicineId = medicine.Id,
+            medicineName = medicine.Name,
+            previousStock,
+            addedStock = dto.Quantity,
+            availableStock = inventory.AvailableStock,
+            currentStock = inventory.CurrentStock,
+            unitPrice,
+            amount,
+            batchNumber = batch.BatchNumber,
+            transactionId = stockTx.Id
+        });
     }
 }

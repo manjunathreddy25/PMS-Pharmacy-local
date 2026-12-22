@@ -3,10 +3,14 @@ import { useBranding } from './useBranding'
 import {
   LOGO_META_STORAGE_KEY,
   LOGO_UPDATED_EVENT,
+  PHARMACY_LOGO_META_PREFIX,
+  PHARMACY_LOGO_UPDATED_EVENT,
   analyzeImageContentBounds,
   computeLogoLayout,
   loadAppLogo,
+  loadPharmacyLogo,
   readStoredLogoMeta,
+  readStoredPharmacyLogoMeta,
 } from '../services/appLogoStorage'
 import './PmsBrandLogo.css'
 
@@ -29,6 +33,7 @@ export function DefaultPmsLogoIcon() {
 }
 
 function StandalonePmsBrandLogo({
+  scope = 'global',
   className,
   alt,
   maxWidth,
@@ -51,8 +56,9 @@ function StandalonePmsBrandLogo({
     let activeObjectUrl = ''
 
     async function refreshLogo() {
-      const meta = readStoredLogoMeta()
-      const record = await loadAppLogo()
+      const isPharmacy = scope === 'pharmacy'
+      const meta = isPharmacy ? readStoredPharmacyLogoMeta() : readStoredLogoMeta()
+      const record = isPharmacy ? await loadPharmacyLogo() : await loadAppLogo()
       if (!active) return
 
       if (activeObjectUrl) {
@@ -78,22 +84,34 @@ function StandalonePmsBrandLogo({
 
     const handleLogoChanged = () => refreshLogo()
     const handleStorage = (event) => {
-      if (event?.key && event.key !== LOGO_META_STORAGE_KEY) return
+      if (
+        event?.key &&
+        event.key !== LOGO_META_STORAGE_KEY &&
+        !event.key.startsWith(PHARMACY_LOGO_META_PREFIX)
+      ) {
+        return
+      }
       refreshLogo()
     }
 
     window.addEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
+    if (scope === 'pharmacy') {
+      window.addEventListener(PHARMACY_LOGO_UPDATED_EVENT, handleLogoChanged)
+    }
     window.addEventListener('storage', handleStorage)
 
     return () => {
       active = false
       window.removeEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
+      if (scope === 'pharmacy') {
+        window.removeEventListener(PHARMACY_LOGO_UPDATED_EVENT, handleLogoChanged)
+      }
       window.removeEventListener('storage', handleStorage)
       if (activeObjectUrl) {
         URL.revokeObjectURL(activeObjectUrl)
       }
     }
-  }, [alt])
+  }, [alt, scope])
 
   const showCustom = Boolean(logoState.url) && !logoState.failed
   const activeMetrics =
@@ -135,6 +153,7 @@ function StandalonePmsBrandLogo({
 }
 
 function PmsBrandLogo({
+  scope = 'global',
   className = 'super-admin-brand-mark',
   alt = 'Application logo',
   maxWidth,
@@ -147,8 +166,15 @@ function PmsBrandLogo({
 }) {
   const wrapperRef = useRef(null)
   const branding = useBranding()
+  const syncPharmacyLogo = branding?.syncPharmacyLogo
   const [isCompact, setIsCompact] = useState(false)
   const hasExplicitBounds = Number.isFinite(maxWidth) && Number.isFinite(maxHeight)
+
+  useEffect(() => {
+    if (scope === 'pharmacy' && typeof syncPharmacyLogo === 'function') {
+      syncPharmacyLogo()
+    }
+  }, [scope, syncPharmacyLogo])
 
   useEffect(() => {
     if (hasExplicitBounds) return undefined
@@ -192,6 +218,7 @@ function PmsBrandLogo({
   if (!branding) {
     return (
       <StandalonePmsBrandLogo
+        scope={scope}
         className={className}
         alt={alt}
         maxWidth={maxWidth}
@@ -203,7 +230,16 @@ function PmsBrandLogo({
     )
   }
 
-  const showCustom = branding.hasCustomLogo
+  const isPharmacyScope = scope === 'pharmacy'
+  const pharmacyLogo = isPharmacyScope ? branding.pharmacyLogo : null
+
+  const showCustom = isPharmacyScope ? Boolean(pharmacyLogo?.hasCustomLogo) : branding.hasCustomLogo
+  const activeUrl = isPharmacyScope ? (pharmacyLogo?.url || '') : branding.logoUrl
+  const activeAlt = isPharmacyScope ? (pharmacyLogo?.fileName || alt) : (branding.fileName || alt)
+  const activeMetrics = isPharmacyScope ? (pharmacyLogo?.activeMetrics || { naturalWidth: 0, naturalHeight: 0 }) : branding.activeMetrics
+  const onLoadHandler = isPharmacyScope ? pharmacyLogo?.recordImageLoad : branding.recordLogoImageLoad
+  const onErrorHandler = isPharmacyScope ? pharmacyLogo?.markFailed : branding.markLogoFailed
+
   const resolvedMaxWidth = Number.isFinite(maxWidth)
     ? maxWidth
     : (isCompact ? compactMaxWidth : expandedMaxWidth)
@@ -212,7 +248,7 @@ function PmsBrandLogo({
     : (isCompact ? compactMaxHeight : expandedMaxHeight)
 
   const layout = showCustom
-    ? computeLogoLayout(branding.activeMetrics, {
+    ? computeLogoLayout(activeMetrics, {
         maxWidth: resolvedMaxWidth,
         maxHeight: resolvedMaxHeight,
       })
@@ -226,12 +262,12 @@ function PmsBrandLogo({
     >
       {showCustom ? (
         <img
-          src={branding.logoUrl}
-          alt={branding.fileName || alt}
+          src={activeUrl}
+          alt={activeAlt}
           className="pms-brand-logo-img"
           style={layout.imgStyle}
-          onLoad={(event) => branding.recordLogoImageLoad(branding.logoUrl, event.currentTarget)}
-          onError={() => branding.markLogoFailed(branding.logoUrl)}
+          onLoad={(event) => onLoadHandler(activeUrl, event.currentTarget)}
+          onError={() => onErrorHandler(activeUrl)}
         />
       ) : (
         fallback || <DefaultPmsLogoIcon />

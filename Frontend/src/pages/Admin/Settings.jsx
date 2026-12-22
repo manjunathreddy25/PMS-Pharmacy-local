@@ -10,9 +10,20 @@ import {
   getAdminNotificationSettings, updateAdminNotificationSettings, sendAdminTestNotificationEmail,
 } from '../../config/api'
 import MedicineBillSettings from '../../components/MedicineBillSettings'
+import { DefaultPmsLogoIcon } from '../../components/PmsBrandLogo'
+import {
+  PHARMACY_LOGO_META_PREFIX,
+  PHARMACY_LOGO_UPDATED_EVENT,
+  analyzeImageContentBounds,
+  computeLogoLayout,
+  loadPharmacyLogo,
+  removePharmacyLogo,
+  savePharmacyLogo,
+  validateAndPrepareLogoFile,
+} from '../../services/appLogoStorage'
 import './Settings.css'
 
-const SETTINGS_TABS = ['Pharmacy Information', 'Business Settings', 'Inventory Settings', 'Sales & Purchase', 'Notifications', 'Payment Gateway', 'Language']
+const SETTINGS_TABS = ['Pharmacy Information', 'Business Settings', 'Inventory Settings', 'Sales & Purchase', 'Notifications', 'Payment Gateway', 'Language', 'Logo Settings']
 
 const digitsOnly = (value, limit = 10) => String(value || '').replace(/\D/g, '').slice(0, limit)
 
@@ -153,15 +164,16 @@ export default function Settings() {
   const { showToast } = useToast()
   const location = useLocation()
   const language = useLanguage()
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [settingsFeedback, setSettingsFeedback] = useState({ type: '', message: '' })
   const [backendSettingsLoaded, setBackendSettingsLoaded] = useState(false)
   const [activeTab, setActiveTab] = useState(() => {
-      try {
+    try {
       const tabParam = new URLSearchParams(window?.location?.search || '').get('tab')
       if (tabParam === 'notifications') return 4
       if (tabParam === 'inventory') return 2
+      if (tabParam === 'logo') return 7
     } catch {}
     return 0
   })
@@ -206,6 +218,15 @@ export default function Settings() {
   const [notifError, setNotifError] = useState('')
   const [testingEmail, setTestingEmail] = useState(false)
 
+  const [savedPharmacyLogo, setSavedPharmacyLogo] = useState(null)
+  const [pendingPharmacyLogo, setPendingPharmacyLogo] = useState(null)
+  const [logoPreviewMetrics, setLogoPreviewMetrics] = useState({ url: '', data: null })
+  const [logoError, setLogoError] = useState('')
+  const [logoFeedback, setLogoFeedback] = useState({ type: '', message: '' })
+  const [logoBusy, setLogoBusy] = useState(false)
+  const pharmacyLogoInputRef = useRef(null)
+  const pharmacyLogoUrlsRef = useRef({ saved: '', pending: '' })
+
   const adminRecipientEmail = useMemo(
     () => notifSettings.adminEmail || getAuthenticatedAdminEmail() || settings.email || '',
     [notifSettings.adminEmail, settings.email]
@@ -215,7 +236,59 @@ export default function Settings() {
     const tabParam = new URLSearchParams(location.search || '').get('tab')
     if (tabParam === 'notifications') setActiveTab(4)
     else if (tabParam === 'inventory') setActiveTab(2)
+    else if (tabParam === 'logo') setActiveTab(7)
   }, [location.search])
+
+  useEffect(() => {
+    let active = true
+    const urls = pharmacyLogoUrlsRef.current
+
+    async function syncLogo() {
+      const stored = await loadPharmacyLogo()
+      if (!active) return
+      if (!stored?.blob) {
+        if (urls.saved) {
+          URL.revokeObjectURL(urls.saved)
+          urls.saved = ''
+        }
+        setSavedPharmacyLogo(null)
+        return
+      }
+      const nextUrl = URL.createObjectURL(stored.blob)
+      if (urls.saved) URL.revokeObjectURL(urls.saved)
+      urls.saved = nextUrl
+      setSavedPharmacyLogo({
+        fileName: stored.fileName || 'pharmacy-logo',
+        mimeType: stored.mimeType || '',
+        size: stored.size || stored.blob.size || 0,
+        width: stored.width || 0,
+        height: stored.height || 0,
+        url: nextUrl,
+      })
+    }
+
+    syncLogo()
+    const handleStorage = (event) => {
+      if (event?.key && !event.key.startsWith(PHARMACY_LOGO_META_PREFIX)) return
+      syncLogo()
+    }
+    window.addEventListener(PHARMACY_LOGO_UPDATED_EVENT, syncLogo)
+    window.addEventListener('storage', handleStorage)
+
+    return () => {
+      active = false
+      window.removeEventListener(PHARMACY_LOGO_UPDATED_EVENT, syncLogo)
+      window.removeEventListener('storage', handleStorage)
+      if (urls.saved) {
+        URL.revokeObjectURL(urls.saved)
+        urls.saved = ''
+      }
+      if (urls.pending) {
+        URL.revokeObjectURL(urls.pending)
+        urls.pending = ''
+      }
+    }
+  }, [])
 
   useEffect(() => {
     loadSettings()
@@ -405,8 +478,122 @@ export default function Settings() {
     }
   }
 
+  function formatLogoSize(bytes) {
+    if (!bytes || bytes <= 0) return ''
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  }
+
+  async function handlePharmacyLogoSelect(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    setLogoError('')
+    setLogoFeedback({ type: '', message: '' })
+    setLogoBusy(true)
+    try {
+      const prepared = await validateAndPrepareLogoFile(file)
+      const previewUrl = URL.createObjectURL(prepared.blob)
+      if (pharmacyLogoUrlsRef.current.pending) {
+        URL.revokeObjectURL(pharmacyLogoUrlsRef.current.pending)
+      }
+      pharmacyLogoUrlsRef.current.pending = previewUrl
+      setPendingPharmacyLogo({ ...prepared, url: previewUrl })
+    } catch (validationErr) {
+      const message = validationErr?.message || 'Unable to load the selected logo file.'
+      setLogoError(message)
+      setLogoFeedback({ type: 'error', message })
+      showToast(message, 'error')
+    } finally {
+      setLogoBusy(false)
+    }
+  }
+
+  async function savePharmacyLogoSettings() {
+    if (logoBusy) return
+    if (!pendingPharmacyLogo?.blob) {
+      const msg = savedPharmacyLogo
+        ? 'Select a replacement logo image to update the current pharmacy logo.'
+        : 'Please upload a valid PNG, JPG, JPEG, SVG, or WEBP logo image before saving.'
+      setLogoError(msg)
+      setLogoFeedback({ type: 'error', message: msg })
+      showToast(msg, 'error')
+      return
+    }
+    setLogoBusy(true)
+    setLogoError('')
+    setLogoFeedback({ type: '', message: '' })
+    try {
+      const saved = await savePharmacyLogo(pendingPharmacyLogo)
+      const nextSavedUrl = URL.createObjectURL(saved.blob)
+      if (pharmacyLogoUrlsRef.current.saved) {
+        URL.revokeObjectURL(pharmacyLogoUrlsRef.current.saved)
+      }
+      if (pharmacyLogoUrlsRef.current.pending) {
+        URL.revokeObjectURL(pharmacyLogoUrlsRef.current.pending)
+        pharmacyLogoUrlsRef.current.pending = ''
+      }
+      pharmacyLogoUrlsRef.current.saved = nextSavedUrl
+      setSavedPharmacyLogo({
+        fileName: saved.fileName,
+        mimeType: saved.mimeType,
+        size: saved.size,
+        width: saved.width || 0,
+        height: saved.height || 0,
+        url: nextSavedUrl,
+      })
+      setPendingPharmacyLogo(null)
+      const msg = 'Pharmacy logo settings saved and applied to Admin and Pharmacist dashboards.'
+      setLogoFeedback({ type: 'success', message: msg })
+      showToast(msg)
+    } catch (saveErr) {
+      const msg = saveErr?.message || 'Unable to save pharmacy logo settings.'
+      setLogoError(msg)
+      setLogoFeedback({ type: 'error', message: msg })
+      showToast(msg, 'error')
+    } finally {
+      setLogoBusy(false)
+    }
+  }
+
+  async function handleRemovePharmacyLogo() {
+    if (logoBusy) return
+    setLogoBusy(true)
+    setLogoError('')
+    setLogoFeedback({ type: '', message: '' })
+    try {
+      await removePharmacyLogo()
+      if (pharmacyLogoUrlsRef.current.saved) {
+        URL.revokeObjectURL(pharmacyLogoUrlsRef.current.saved)
+        pharmacyLogoUrlsRef.current.saved = ''
+      }
+      if (pharmacyLogoUrlsRef.current.pending) {
+        URL.revokeObjectURL(pharmacyLogoUrlsRef.current.pending)
+        pharmacyLogoUrlsRef.current.pending = ''
+      }
+      setSavedPharmacyLogo(null)
+      setPendingPharmacyLogo(null)
+      const msg = 'Pharmacy logo removed. Default branding restored for Admin and Pharmacist dashboards.'
+      setLogoFeedback({ type: 'success', message: msg })
+      showToast(msg)
+    } catch (removeErr) {
+      const msg = removeErr?.message || 'Unable to remove pharmacy logo.'
+      setLogoError(msg)
+      setLogoFeedback({ type: 'error', message: msg })
+      showToast(msg, 'error')
+    } finally {
+      setLogoBusy(false)
+    }
+  }
+
   async function handleSave(event) {
     event.preventDefault()
+    if (activeTab === 7) {
+      await savePharmacyLogoSettings()
+      return
+    }
     if (activeTab === 5) {
       await savePaymentConfiguration()
       return
@@ -784,7 +971,10 @@ export default function Settings() {
                   <button key={label} type="button" role="tab" id={`settings-tab-${index}`}
                     aria-selected={activeTab === index} aria-controls={`settings-panel-${index}`}
                     tabIndex={activeTab === index ? 0 : -1}
-                    onClick={() => setActiveTab(index)}
+                    onClick={() => {
+                      setActiveTab(index)
+                      setLogoFeedback({ type: '', message: '' })
+                    }}
                     onKeyDown={(event) => {
                       let next
                       if (event.key === 'ArrowRight') next = (index + 1) % SETTINGS_TABS.length
@@ -866,6 +1056,134 @@ export default function Settings() {
                 </div>
                 <p role="status">Language changes apply immediately and are saved in this browser.</p>
               </section>}
+              {activeTab === 7 && (() => {
+                const activeLogoPreview = pendingPharmacyLogo || savedPharmacyLogo
+                const hasLogo = Boolean(activeLogoPreview?.url)
+                const activeMetrics =
+                  activeLogoPreview &&
+                  logoPreviewMetrics.url === activeLogoPreview.url &&
+                  logoPreviewMetrics.data
+                    ? logoPreviewMetrics.data
+                    : {
+                        naturalWidth: activeLogoPreview?.width || 0,
+                        naturalHeight: activeLogoPreview?.height || 0,
+                      }
+                const previewLayout = hasLogo
+                  ? computeLogoLayout(activeMetrics, { maxWidth: 260, maxHeight: 116 })
+                  : null
+
+                return (
+                  <section className="settings-section-card admin-logo-settings" role="tabpanel" id="settings-panel-7" aria-labelledby="settings-tab-7" tabIndex={0}>
+                    <h2>
+                      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m21 15-4.5-4.5L7 20" /></svg>
+                      Logo Settings
+                    </h2>
+                    <p className="admin-logo-intro">
+                      Customize the pharmacy brand logo displayed across the Admin Dashboard and Pharmacist Dashboard sidebars for this pharmacy. Super Admin, authentication, and public pages remain unaffected.
+                    </p>
+
+                    {logoFeedback.message ? (
+                      <div className={`admin-notif-banner ${logoFeedback.type === 'error' ? 'is-error' : 'is-success'}`} role="status">
+                        <span>{logoFeedback.message}</span>
+                      </div>
+                    ) : null}
+
+                    <div className="admin-logo-card">
+                      <div
+                        className={`admin-logo-preview-box${hasLogo ? ' has-image' : ''}`}
+                        style={previewLayout ? previewLayout.containerStyle : undefined}
+                        aria-label="Pharmacy logo preview"
+                      >
+                        {hasLogo ? (
+                          <img
+                            src={activeLogoPreview.url}
+                            alt={activeLogoPreview.fileName || 'Pharmacy logo preview'}
+                            style={previewLayout.imgStyle}
+                            onLoad={(event) => {
+                              const bounds = analyzeImageContentBounds(event.currentTarget, {
+                                fallbackWidth: activeLogoPreview.width,
+                                fallbackHeight: activeLogoPreview.height,
+                              })
+                              setLogoPreviewMetrics({ url: activeLogoPreview.url, data: bounds })
+                            }}
+                          />
+                        ) : (
+                          <span className="admin-logo-default-mark" aria-label="Default PMS icon">
+                            <DefaultPmsLogoIcon />
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="admin-logo-meta">
+                        <div className="admin-logo-status-row">
+                          <strong className="admin-logo-filename" translate="no">
+                            {activeLogoPreview?.fileName || 'Default Pharmacy Branding'}
+                          </strong>
+                          {pendingPharmacyLogo ? (
+                            <span className="admin-logo-badge is-pending">Preview (Unsaved)</span>
+                          ) : savedPharmacyLogo ? (
+                            <span className="admin-logo-badge is-saved">Active (Saved)</span>
+                          ) : (
+                            <span className="admin-logo-badge">Default</span>
+                          )}
+                        </div>
+
+                        {activeLogoPreview ? (
+                          <p className="admin-logo-details">
+                            {[
+                              formatLogoSize(activeLogoPreview.size),
+                              activeLogoPreview.width > 0 && activeLogoPreview.height > 0
+                                ? `${activeLogoPreview.width} × ${activeLogoPreview.height} px`
+                                : '',
+                            ].filter(Boolean).join(' · ')}
+                          </p>
+                        ) : null}
+
+                        <p className="admin-logo-hint">
+                          Supported formats: PNG, JPG, JPEG, SVG, or WEBP up to 2 MB. Proportions are preserved automatically with transparent background support. Saved locally in this browser for Admin &amp; Pharmacist views.
+                        </p>
+
+                        {logoError ? <p className="admin-logo-error" role="alert">{logoError}</p> : null}
+
+                        <div className="admin-logo-actions">
+                          <input
+                            ref={pharmacyLogoInputRef}
+                            type="file"
+                            hidden
+                            accept=".png,.jpg,.jpeg,.svg,.webp,image/png,image/jpeg,image/svg+xml,image/webp"
+                            onChange={handlePharmacyLogoSelect}
+                            aria-label="Upload pharmacy logo"
+                          />
+                          <button
+                            type="button"
+                            className="admin-logo-btn admin-logo-upload"
+                            disabled={logoBusy || saving}
+                            onClick={() => pharmacyLogoInputRef.current?.click()}
+                          >
+                            {hasLogo ? 'Replace Logo' : 'Upload Logo'}
+                          </button>
+                          {hasLogo ? (
+                            <button
+                              type="button"
+                              className="admin-logo-btn admin-logo-remove"
+                              disabled={logoBusy || saving}
+                              onClick={handleRemovePharmacyLogo}
+                            >
+                              Remove Logo
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="settings-save-bar">
+                      <button type="submit" disabled={logoBusy || saving}>
+                        {logoBusy ? 'Saving Logo...' : 'Save Logo Settings'}
+                      </button>
+                    </div>
+                  </section>
+                )
+              })()}
 
               {/* Card 1: Pharmacy Information */}
               {activeTab === 0 && <section className="settings-section-card" role="tabpanel" id="settings-panel-0" aria-labelledby="settings-tab-0" tabIndex={0}>

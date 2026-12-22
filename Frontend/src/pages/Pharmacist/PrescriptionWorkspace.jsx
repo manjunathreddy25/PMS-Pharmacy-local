@@ -1,9 +1,10 @@
-import { normalizeMedicineGst } from './prescriptionModel'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { FiArrowRight, FiCamera, FiCheckCircle, FiClock, FiCreditCard, FiFileText, FiPlus, FiRefreshCw, FiTrash2, FiUpload, FiUser } from 'react-icons/fi'
 import PharmacistLayout from './PharmacistLayout'
 import PhoneCaptureLink from './PhoneCaptureLink'
+import { ensureDispensed } from './dispensingRecovery'
+import { isSubmittedDraft } from './prescriptionDraftState'
 import {
   API_ASSET_BASE_URL,
   createDispensingDraft,
@@ -14,6 +15,7 @@ import {
   uploadPrescriptionPhoto,
   getDispensingPatients,
   getDispensingMedicines,
+  getInventoryStockDetails,
   listMedicineStrengths,
   getPharmacistAssignedBranch,
   recordManualCashPayment,
@@ -33,11 +35,14 @@ import {
   prescriptionTotals,
   savedRecord,
   updateMedicine,
+  normalizeMedicineGst,
   normalizeMedicineOption,
+  resolveDefaultGstRate,
+  resolveEligibleBatchForMedicine,
+  validateMedicineExpiry,
   filterMedicineMatches,
   filterStrengthMatches,
   extractUniqueStrengths,
-  parsePrescriptionDispensePlan,
   normalizeDispensingPatient,
   normalizePatientPhone,
   filterPatientMatches,
@@ -52,13 +57,27 @@ import './PrescriptionWorkspace.css'
 async function fetchAvailableMedicines(options = {}, onPage, search = '') {
   const assigned = getPharmacistAssignedBranch()
   const branchId = assigned?.id || assigned?.branchId
-  const response = await getDispensingMedicines({ ...(branchId ? { branchId } : {}), ...(search ? { search } : {}), page: 1, pageSize: 100 }, { cache: 'no-store', ...options })
+  const [response, stockDetailsRes] = await Promise.all([
+    getDispensingMedicines({ ...(branchId ? { branchId } : {}), ...(search ? { search } : {}), page: 1, pageSize: 100 }, { cache: 'no-store', ...options }),
+    getInventoryStockDetails({ pageNumber: 1, pageSize: 100, ...(search ? { search } : {}) }, { authRole: 'pharmacist', ...options }).catch(() => null),
+  ])
   const body = response?.data ?? response
   const list = body?.medicines ?? body?.items ?? (Array.isArray(body) ? body : null)
   if (!Array.isArray(list)) throw new Error('The medicine service returned an invalid list.')
+  const detailRows = Array.isArray(stockDetailsRes?.data) ? stockDetailsRes.data : Array.isArray(stockDetailsRes?.items) ? stockDetailsRes.items : []
+  const batchesByMedId = new Map()
+  for (const d of detailRows) {
+    const idKey = String(d?.medicineId ?? d?.MedicineId ?? '')
+    if (idKey && Array.isArray(d?.batches || d?.Batches)) {
+      batchesByMedId.set(idKey, d.batches || d.Batches)
+    }
+  }
+  const defaultGstRate = resolveDefaultGstRate()
   const medicines = new Map()
   for (const raw of list) {
-    const medicine = normalizeMedicineOption(raw)
+    const rawIdKey = String(raw?.medicineId ?? raw?.MedicineId ?? raw?.id ?? raw?.Id ?? '')
+    const enrichedRaw = batchesByMedId.has(rawIdKey) ? { ...raw, batches: batchesByMedId.get(rawIdKey) } : raw
+    const medicine = normalizeMedicineOption(enrichedRaw, defaultGstRate)
     if (!medicine) continue
     const key = String(medicine.medicineId || '') + '|' + medicine.name.toLowerCase() + '|' + medicine.strength.toLowerCase()
     medicines.set(key, medicine)
@@ -233,21 +252,25 @@ export default function PrescriptionWorkspace() {
         : Array.isArray(record.prescriptionItems)
           ? record.prescriptionItems
           : []
+    const defaultGstRate = resolveDefaultGstRate()
     const mappedMeds = rawMeds.length > 0
       ? rawMeds.map((m) => {
         const medName = String(m.medicineName || m.name || m.medicine?.name || '').trim()
         const strength = String(m.strength || m.power || '').trim()
-        const rawPrice = m.unitPrice ?? m.UnitPrice ?? m.price ?? m.sellingPrice
-        let resolvedPrice = rawPrice != null && rawPrice !== '' ? String(rawPrice) : ''
-        if (!resolvedPrice && Array.isArray(medsCatalog) && medsCatalog.length > 0 && medName) {
-          const catalogMatch = medsCatalog.find((item) => {
+        const catalogMatch = Array.isArray(medsCatalog) && medsCatalog.length > 0 && medName
+          ? medsCatalog.find((item) => {
             const sameName = String(item.name || item.medicineName || '').trim().toLowerCase() === medName.toLowerCase()
             const sameStrength = !strength || String(item.strength || '').trim().toLowerCase() === strength.toLowerCase()
             return sameName && sameStrength
           })
-          const catalogPrice = catalogMatch?.unitPrice ?? catalogMatch?.sellingPrice
+          : null
+        const rawPrice = m.unitPrice ?? m.UnitPrice ?? m.price ?? m.sellingPrice
+        let resolvedPrice = rawPrice != null && rawPrice !== '' ? String(rawPrice) : ''
+        if (!resolvedPrice && catalogMatch) {
+          const catalogPrice = catalogMatch.unitPrice ?? catalogMatch.sellingPrice
           if (catalogPrice != null && catalogPrice !== '') resolvedPrice = String(catalogPrice)
         }
+        const hasItemGst = (m.gst ?? m.GST ?? m.gstRate ?? m.GSTRate ?? m.gstPercentage ?? m.GSTPercentage ?? m.taxRate ?? m.TaxRate ?? m.gstApplicable ?? m.GstApplicable ?? m.GSTApplicable) != null
         return {
           ...newMedicine(),
           medicineId: m.medicineId ?? m.MedicineId ?? null,
@@ -256,7 +279,7 @@ export default function PrescriptionWorkspace() {
           strength,
           quantity: String(m.remainingQuantity ?? m.quantity ?? m.prescribedQuantity ?? ''),
           unitPrice: resolvedPrice,
-          ...normalizeMedicineGst(m),
+          ...normalizeMedicineGst(hasItemGst ? m : (catalogMatch || m), defaultGstRate),
           days: String(m.durationDays ?? m.days ?? '1'),
           morning: String(m.morning ?? ''),
           afternoon: String(m.afternoon ?? ''),
@@ -382,6 +405,20 @@ export default function PrescriptionWorkspace() {
   }
 
   function selectMedicineOption(rowKey, medicine) {
+    const eligibility = resolveEligibleBatchForMedicine(medicine)
+    if (!eligibility.eligible) {
+      setError(eligibility.reason)
+      showToast(eligibility.reason, 'error')
+      setActiveAutocompleteRow(null)
+      setFocusedOptionIndex(-1)
+      return
+    }
+    if (eligibility.reason) {
+      setNotice(eligibility.reason)
+    } else {
+      setError('')
+    }
+    const defaultGstRate = resolveDefaultGstRate()
     change((current) => ({
       ...current,
       medicines: current.medicines.map((item) => {
@@ -393,7 +430,7 @@ export default function PrescriptionWorkspace() {
         if (medicine.unitPrice !== '' && medicine.unitPrice != null) {
           updated = updateMedicine(updated, 'unitPrice', String(medicine.unitPrice))
         }
-        return { ...updated, medicineId: medicine.medicineId ?? null, ...normalizeMedicineGst(medicine) }
+        return { ...updated, medicineId: medicine.medicineId ?? null, gstUserToggled: false, ...normalizeMedicineGst(medicine, defaultGstRate) }
       })
     }))
     setActiveAutocompleteRow(null)
@@ -402,24 +439,35 @@ export default function PrescriptionWorkspace() {
 
   function selectStrengthOption(rowKey, strengthItem) {
     const strengthVal = typeof strengthItem === 'string' ? strengthItem : strengthItem.strength
+    const defaultGstRate = resolveDefaultGstRate()
     change((current) => ({
       ...current,
       medicines: current.medicines.map((item) => {
         if (item.key !== rowKey) return item
+        const preservedGst = item.gstUserToggled
+          ? { gstApplicable: item.gstApplicable, gstRate: item.gstRate, gstUserToggled: true }
+          : item.medicineName?.trim()
+            ? normalizeMedicineGst(item, defaultGstRate)
+            : { gstApplicable: false, gstRate: '0', gstUserToggled: false }
         let updated = updateMedicine(item, 'strength', strengthVal)
+        let matchFound = false
         if (item.medicineName && Array.isArray(availableMeds)) {
           const match = availableMeds.find((m) =>
             String(m.name || m.medicineName || '').trim().toLowerCase() === item.medicineName.trim().toLowerCase() &&
             String(m.strength || m.power || '').trim().toLowerCase() === strengthVal.trim().toLowerCase()
           )
           if (match) {
+            matchFound = true
             updated.medicineId = match.medicineId ?? null
-            Object.assign(updated, normalizeMedicineGst(match))
+            Object.assign(updated, normalizeMedicineGst(match, defaultGstRate), { gstUserToggled: false })
             const price = match.sellingPrice || match.unitPrice || match.price || match.costPrice
             if (price != null && price !== '') {
               updated = updateMedicine(updated, 'unitPrice', String(price))
             }
           }
+        }
+        if (!matchFound) {
+          Object.assign(updated, preservedGst)
         }
         return updated
       })
@@ -455,6 +503,14 @@ export default function PrescriptionWorkspace() {
           if (!active) return
           const record = response?.data?.prescription || response?.data || response?.prescription || response
           if (!record || !(record.id || record.draftId || record.prescriptionId)) throw new Error('The server did not return the requested prescription draft.')
+          if (!requestedRxId && isSubmittedDraft(record)) {
+            saveActiveDraftId('')
+            if (requestedDraftId) throw new Error('This draft has already been submitted. Open Saved References to view it, or choose New Prescription to add medicines to a new prescription.')
+            change(newPrescription())
+            loadedRecordKeyRef.current = 'new'
+            setNotice('The previous prescription was already submitted. A new prescription is ready.')
+            return
+          }
           applyLoadedRecord(record, { ...(requestedRxId ? { asPrescriptionId: id } : { asDraftId: id }), patientsCatalog: availablePatientsRef.current, medsCatalog: availableMedsRef.current })
         }
         if (active) loadedRecordKeyRef.current = recordKey
@@ -464,7 +520,7 @@ export default function PrescriptionWorkspace() {
     }
     Promise.resolve().then(() => { if (active) loadRecord() })
     return () => { active = false; controller.abort() }
-  }, [requestedRxId, requestedDraftId, recordRetry, applyLoadedRecord])
+  }, [requestedRxId, requestedDraftId, recordRetry, applyLoadedRecord, change])
 
   // Load one bounded suggestion page only when the medicine step is opened.
   useEffect(() => {
@@ -655,6 +711,7 @@ export default function PrescriptionWorkspace() {
       if (!current.prescriptionId) {
         validatePatientSelection(current.patient, { requireDoctorAndPhone: true })
       }
+      validateMedicineExpiry(current.medicines, availableMeds)
       const payload = current.prescriptionId ? null : dispensingDraftPayload(current, { availableMeds })
 
       // 1. Save and submit only when no prescription has already been created.
@@ -673,6 +730,7 @@ export default function PrescriptionWorkspace() {
         const submitted = await submitDispensingDraft(draftId)
         const prescription = savedRecord(submitted, 'prescription')
         current = { ...current, prescriptionId: prescription.id }
+        saveActiveDraftId('')
         change(current)
       }
 
@@ -681,82 +739,19 @@ export default function PrescriptionWorkspace() {
         throw new Error('Valid prescription ID was not found to proceed with dispensing and billing.')
       }
 
-      // 2. Retrieve actual prescription details using GET /api/pharmacy/dispensing/prescriptions/{prescriptionId}/details
-      let detailsRes = null
-      try {
-        detailsRes = await getDispensingPrescriptionDetails(rxId)
-      } catch (fetchErr) {
-        // Fallback check on standard prescription endpoint if wizard details route fails
-        try {
-          detailsRes = await getPharmacyPrescription(rxId)
-        } catch {
-          throw fetchErr
-        }
-      }
-
-      // 3. Verify prescription status and remaining medicine quantities
-      const plan = parsePrescriptionDispensePlan(detailsRes)
-
-      // 4. If not fully dispensed, call POST /api/pharmacy/dispense with actual prescriptionItemId values & quantities
-      if (!plan.isAlreadyDispensed) {
-        let itemsToDispense = plan.itemsToDispense
-
-        // If details didn't contain items, try fetching full prescription record before dispensing
-        if (itemsToDispense.length === 0) {
-          try {
-            const fallbackRes = await getPharmacyPrescription(rxId)
-            const fallbackPlan = parsePrescriptionDispensePlan(fallbackRes)
-            if (!fallbackPlan.isAlreadyDispensed && fallbackPlan.itemsToDispense.length > 0) {
-              itemsToDispense = fallbackPlan.itemsToDispense
-            }
-          } catch (altErr) {
-            console.warn('Fallback prescription items check notice:', altErr.message)
+      // Read fresh server state before writing, and reconcile errors before billing.
+      await ensureDispensed({
+        prescriptionId: rxId,
+        read: async () => {
+          const options = { cache: 'no-store', dedupe: false, maxRetries: 0 }
+          try { return await getDispensingPrescriptionDetails(rxId, options) }
+          catch (error) {
+            if (![404, 405].includes(error.status)) throw error
+            return getPharmacyPrescription(rxId, options)
           }
-        }
-
-        if (itemsToDispense.length > 0) {
-          const dispensePayload = {
-            prescriptionId: rxId,
-            medicines: itemsToDispense,
-          }
-          const dispenseRes = await dispensePrescription(dispensePayload)
-          if (dispenseRes && dispenseRes.success === false) {
-            throw new Error(dispenseRes.message || 'Dispensing failed on the server.')
-          }
-
-          // 5. Verify the prescription status is Dispensed before billing
-          let isDispensedConfirmed = false
-          const postStatus = String(
-            dispenseRes?.prescription?.status ||
-            dispenseRes?.status ||
-            dispenseRes?.dispensingStatus ||
-            ''
-          ).trim().toLowerCase()
-
-          if (postStatus === 'dispensed' || postStatus === 'completed' || postStatus === 'fullydispensed') {
-            isDispensedConfirmed = true
-          } else {
-            try {
-              const verifyRes = await getDispensingPrescriptionDetails(rxId)
-              const verifyPlan = parsePrescriptionDispensePlan(verifyRes)
-              if (verifyPlan.isAlreadyDispensed || verifyPlan.itemsToDispense.length === 0) {
-                isDispensedConfirmed = true
-              } else if (dispenseRes?.success !== false) {
-                isDispensedConfirmed = true
-              }
-            } catch {
-              if (dispenseRes?.success !== false) {
-                isDispensedConfirmed = true
-              }
-            }
-          }
-
-          if (!isDispensedConfirmed) {
-            throw new Error('Prescription dispensing could not be verified. Please check dispensing status before billing.')
-          }
-        }
-      }
-
+        },
+        dispense: (payload) => dispensePrescription(payload, { maxRetries: 0 }),
+      })
       // 6. Only then call POST /api/pharmacy/generate-bill
       if (!current.billId) {
         const bill = savedRecord(await pharmacistPrescriptionApi.bill({ prescriptionId: rxId, discount: 0, medicineTaxes: current.medicines.map((row) => ({ medicineId: Number(row.medicineId), gstApplicable: Boolean(row.gstApplicable), gstRate: Number(row.gstRate || 0) })) }), 'bill')
@@ -888,6 +883,8 @@ export default function PrescriptionWorkspace() {
     setPatientDropdownOpen(false)
     setError('')
     setNotice('')
+    setRecordLoadError('')
+    setLoading(false)
     navigate('/pharmacist/dispensing')
   }
 
@@ -949,7 +946,7 @@ export default function PrescriptionWorkspace() {
 
   return <PharmacistLayout activeLabel="Dispensing">
     <div className="rx-workspace">
-      <header className="rx-heading"><div><p className="rx-breadcrumb">Pharmacist / Dispensing</p><h1>{payment ? 'Payment & Billing' : 'New Prescription & Medicines'}</h1><p>{payment ? 'Review the bill and record the confirmed payment.' : 'Add patient details, attach the prescription, and enter medicines as prescribed.'}</p></div><div className="rx-heading-actions">{locked ? <button type="button" disabled={busy} onClick={startNew}>New Prescription</button> : null}<button type="button" className={referencesOpen ? 'is-active' : undefined} aria-expanded={referencesOpen} onClick={showReferences}><FiClock /><span>Saved References</span></button></div></header>
+      <header className="rx-heading"><div><p className="rx-breadcrumb">Pharmacist / Dispensing</p><h1>{payment ? 'Payment & Billing' : 'New Prescription & Medicines'}</h1><p>{payment ? 'Review the bill and record the confirmed payment.' : 'Add patient details, attach the prescription, and enter medicines as prescribed.'}</p></div><div className="rx-heading-actions"><button type="button" disabled={busy} onClick={startNew}>New Prescription</button><button type="button" className={referencesOpen ? 'is-active' : undefined} aria-expanded={referencesOpen} onClick={showReferences}><FiClock /><span>Saved References</span></button></div></header>
       <ol className="rx-stepper" aria-label="Prescription progress">{['Patient & Prescription', 'Add Medicines', 'Payment'].map((label, index) => <li key={label} className={(index === activeStep) ? 'is-active' : ''} aria-current={(index === activeStep) ? 'step' : undefined} onClick={() => {
         if (index === 0) navigate(stepUrl('patient'))
         else if (index === 1) {
@@ -979,7 +976,7 @@ export default function PrescriptionWorkspace() {
       {(medicinesStep || payment) && (catalogLoading || (medicineSearchQuery && medicineSearchLoading)) && <p role="status">Loading medicine suggestions... You can continue editing. Type a name or code to search the server.</p>}
       {(medicinesStep || payment) && catalogError && <p role="alert">{catalogError} <button type="button" onClick={() => setCatalogRetry(value => value + 1)}>Retry medicines</button></p>}
       {loading ? <p role="status">Loading prescription draft...</p> : recordLoadError ? <section className="rx-card" role="alert"><p>{recordLoadError}</p><button type="button" onClick={() => setRecordRetry(value => value + 1)}>Retry draft</button></section> : draft.paymentComplete ? <section className="rx-card rx-complete"><FiCheckCircle /><h2>Payment recorded successfully!</h2><p><span>Bill ID</span>: <span translate="no">{draft.billId}</span></p><strong>{currency(amountDue)}</strong><p>{draft.photo ? 'Your prescription photo is saved on this device for reference.' : 'Your prescription has been saved.'}</p><div className="rx-heading-actions"><Link to="/pharmacist/bills">View Bills</Link><button className="rx-primary" type="button" onClick={startNew}>New Prescription</button></div></section> : payment ? <form className="rx-payment-grid" onSubmit={pay}>
-        <section className="rx-card"><h2><FiFileText />Bill Summary</h2><p translate="no">{draft.patient.patientName} · {draft.patient.patientPhone}</p><p><span>Bill ID</span>: <span translate="no">{draft.billId}</span></p><div className="rx-summary-lines">{draft.medicines.slice(visiblePage * 3, visiblePage * 3 + 3).map((row, localIndex) => <div key={row.key}><span translate="no">{row.medicineName}</span><span>{row.quantity} × {currency(Number(row.unitPrice))}</span><strong>{currency(totals.lines[visiblePage * 3 + localIndex])}</strong></div>)}</div>{medicinePagination()}<div className="rx-totals"><span>Subtotal {currency(totals.subtotal)}</span><span>GST {currency(totals.gst)}</span><strong>Total payable</strong><strong>{currency(amountDue)}</strong></div>{amountDue !== totals.amount ? <p>The final amount is calculated by the billing service.</p> : null}</section>
+        <section className="rx-card"><h2><FiFileText />Bill Summary</h2><p translate="no">{draft.patient.patientName} · {draft.patient.patientPhone}</p><p><span>Bill ID</span>: <span translate="no">{draft.billId}</span></p><div className="rx-summary-lines">{draft.medicines.slice(visiblePage * 3, visiblePage * 3 + 3).map((row, localIndex) => <div key={row.key}><span translate="no">{row.medicineName}</span><span>{row.quantity} × {currency(Number(row.unitPrice))}</span><strong>{currency(totals.baseLines[visiblePage * 3 + localIndex])}</strong></div>)}</div>{medicinePagination()}<div className="rx-totals"><span>Medicine Subtotal: {currency(totals.subtotal)}</span><span>Discount: {currency(totals.discount)}</span><span>Taxable Amount: {currency(totals.taxableAmount)}</span><span>GST (Consolidated): {currency(totals.gst)}</span><strong>Grand Total</strong><strong>{currency(amountDue)}</strong></div>{amountDue !== totals.amount ? <p>The final amount is calculated by the billing service.</p> : null}</section>
         <section className="rx-card"><h2><FiCreditCard />Payment</h2><fieldset disabled={busy}><label className="rx-field"><span>Payment Method</span><select value={draft.paymentMethod} onChange={(event) => change((current) => ({ ...current, paymentMethod: event.target.value }))}>{['Cash', 'UPI', 'Card'].map((method) => <option key={method} value={method}>{method}</option>)}</select></label>{draft.paymentMethod !== 'Cash' ? <label className="rx-field"><span>Transaction Reference *</span><input required value={draft.transactionReference} onChange={(event) => change((current) => ({ ...current, transactionReference: event.target.value }))} /></label> : null}<p>Record payment only after cash is received or the card / UPI transaction is confirmed.</p><div className="rx-payment-amount">{currency(amountDue)}</div><button className="rx-primary" type="submit">{busy ? 'Recording payment...' : 'Confirm Payment'}</button></fieldset><button disabled={busy} type="button" onClick={() => navigate('/pharmacist/dispensing?step=medicines')}>Back to Prescription</button></section>
       </form> : <form onSubmit={nextStep} noValidate>
         {locked ? <p className="rx-message">Prescription saved. Review the details below or continue to payment. Start a new prescription to change medicines.</p> : null}
@@ -1156,17 +1153,18 @@ export default function PrescriptionWorkspace() {
                         }}
                         onChange={(event) => {
                           const val = event.target.value
+                          const defaultGstRate = resolveDefaultGstRate()
                           setActiveAutocompleteRow(row.key)
                           setFocusedOptionIndex(-1)
                           let matchedPrice = null
                           let matchedStrength = null
                           let matchedId = null
-                          let matchedGst = { gstApplicable: false, gstRate: '0' }
+                          let catalogGst = null
                           if (Array.isArray(availableMeds) && availableMeds.length > 0) {
                             const match = availableMeds.find((m) => String(m.name || m.medicineName || '').trim().toLowerCase() === val.trim().toLowerCase())
                             if (match) {
                               matchedId = match.medicineId ?? null
-                              matchedGst = normalizeMedicineGst(match)
+                              catalogGst = { ...normalizeMedicineGst(match, defaultGstRate), gstUserToggled: false }
                               matchedPrice = match.sellingPrice || match.unitPrice || match.price || match.costPrice
                               matchedStrength = match.strength || match.power || match.dosageForm
                             }
@@ -1175,10 +1173,16 @@ export default function PrescriptionWorkspace() {
                             ...current,
                             medicines: current.medicines.map((medicine) => {
                               if (medicine.key !== row.key) return medicine
+                              const fallbackGst = !val.trim()
+                                ? { gstApplicable: false, gstRate: '0', gstUserToggled: false }
+                                : medicine.gstUserToggled
+                                  ? { gstApplicable: medicine.gstApplicable, gstRate: medicine.gstRate, gstUserToggled: true }
+                                  : { gstApplicable: defaultGstRate > 0, gstRate: String(defaultGstRate), gstUserToggled: false }
+                              const nextGst = catalogGst || fallbackGst
                               let updated = updateMedicine(medicine, field, val)
                               if (matchedPrice != null && matchedPrice !== '') updated = updateMedicine(updated, 'unitPrice', String(matchedPrice))
                               if (matchedStrength) updated = updateMedicine(updated, 'strength', String(matchedStrength))
-                              return { ...updated, medicineId: matchedId, ...matchedGst }
+                              return { ...updated, medicineId: matchedId, ...nextGst }
                             })
                           }))
                         }}
@@ -1208,6 +1212,11 @@ export default function PrescriptionWorkspace() {
                                 <div className="rx-autocomplete-details">
                                   {med.strength ? <span className="rx-autocomplete-strength">{med.strength}</span> : null}
                                   {med.unitPrice ? <span className="rx-autocomplete-price">₹{med.unitPrice}</span> : null}
+                                  {!resolveEligibleBatchForMedicine(med).eligible ? (
+                                    <span className="rx-autocomplete-stock is-low" style={{ color: '#dc2626', background: '#fef2f2', borderRadius: '999px', padding: '1px 7px' }}>
+                                      Expired
+                                    </span>
+                                  ) : null}
                                   {med.stock != null ? (
                                     <span className={`rx-autocomplete-stock ${med.stock <= 5 ? 'is-low' : ''}`}>
                                       {med.stock > 0 ? `${med.stock} in stock` : 'Out of stock'}
@@ -1275,26 +1284,37 @@ export default function PrescriptionWorkspace() {
                         }}
                         onChange={(event) => {
                           const val = event.target.value
+                          const defaultGstRate = resolveDefaultGstRate()
                           setActiveStrengthRow(row.key)
                           setFocusedStrengthIndex(-1)
                           change((current) => ({
                             ...current,
                             medicines: current.medicines.map((medicine) => {
                               if (medicine.key !== row.key) return medicine
+                              const preservedGst = medicine.gstUserToggled
+                                ? { gstApplicable: medicine.gstApplicable, gstRate: medicine.gstRate, gstUserToggled: true }
+                                : medicine.medicineName?.trim()
+                                  ? normalizeMedicineGst(medicine, defaultGstRate)
+                                  : { gstApplicable: false, gstRate: '0', gstUserToggled: false }
                               let updated = updateMedicine(medicine, field, val)
+                              let matchFound = false
                               if (medicine.medicineName && Array.isArray(availableMeds)) {
                                 const match = availableMeds.find((m) =>
                                   String(m.name || m.medicineName || '').trim().toLowerCase() === medicine.medicineName.trim().toLowerCase() &&
                                   String(m.strength || m.power || '').trim().toLowerCase() === val.trim().toLowerCase()
                                 )
                                 if (match) {
+                                  matchFound = true
                                   updated.medicineId = match.medicineId ?? null
-                                  Object.assign(updated, normalizeMedicineGst(match))
+                                  Object.assign(updated, normalizeMedicineGst(match, defaultGstRate), { gstUserToggled: false })
                                   const price = match.sellingPrice || match.unitPrice || match.price || match.costPrice
                                   if (price != null && price !== '') {
                                     updated = updateMedicine(updated, 'unitPrice', String(price))
                                   }
                                 }
+                              }
+                              if (!matchFound) {
+                                Object.assign(updated, preservedGst)
                               }
                               return updated
                             })
@@ -1364,9 +1384,9 @@ export default function PrescriptionWorkspace() {
                   />
                 </td>
               )
-            })}<td className="rx-line-amount"><label className="rx-gst-toggle"><input type="checkbox" checked={Boolean(row.gstApplicable)} onChange={(e) => change((current) => ({ ...current, medicines: current.medicines.map((m) => m.key === row.key ? { ...m, gstApplicable: e.target.checked } : m) }))} />GST</label><input aria-label={`GST rate row ${index + 1}`} type="number" min="0" max="100" step="0.01" disabled={!row.gstApplicable} value={row.gstRate ?? '0'} onChange={(e) => change((current) => ({ ...current, medicines: current.medicines.map((m) => m.key === row.key ? { ...m, gstRate: e.target.value } : m) }))} /><small className="rx-gst-amount">GST {currency(totals.taxes[index])}</small>{currency(totals.lines[index])}</td><td><button type="button" aria-label={`Remove medicine ${index + 1}`} disabled={draft.medicines.length === 1} onClick={() => change((current) => ({ ...current, medicines: current.medicines.filter((medicine) => medicine.key !== row.key) }))}><FiTrash2 /></button></td></tr>
+            })}<td className="rx-line-amount"><div className="rx-amount-controls"><label className="rx-gst-toggle"><input type="checkbox" checked={Boolean(row.gstApplicable)} onChange={(e) => { const checked = e.target.checked; const defaultGstRate = resolveDefaultGstRate(); change((current) => ({ ...current, medicines: current.medicines.map((m) => { if (m.key !== row.key) return m; const rateNum = Number(m.gstRate || 0); return { ...m, gstApplicable: checked, gstUserToggled: true, ...(checked && (!Number.isFinite(rateNum) || rateNum <= 0) ? { gstRate: String(defaultGstRate) } : {}) } }) })) }} /><span>GST</span></label><input className="rx-gst-rate-input" aria-label={`GST rate row ${index + 1}`} type="number" min="0" max="100" step="0.01" disabled={!row.gstApplicable} value={row.gstRate ?? '0'} onChange={(e) => change((current) => ({ ...current, medicines: current.medicines.map((m) => m.key === row.key ? { ...m, gstRate: e.target.value, gstUserToggled: true } : m) }))} /></div><div className="rx-amount-summary"><span className="rx-line-total">{currency(totals.baseLines[index])}</span></div></td><td><button type="button" aria-label={`Remove medicine ${index + 1}`} disabled={draft.medicines.length === 1} onClick={() => change((current) => ({ ...current, medicines: current.medicines.filter((medicine) => medicine.key !== row.key) }))}><FiTrash2 /></button></td></tr>
           })}</tbody></table></div></fieldset>
-          {medicinePagination()}<p className="rx-dose-note">Morning, afternoon and evening values are units per dose. Quantity is calculated from doses × days and can be adjusted.</p><div className="rx-totals"><span>Medicines: {draft.medicines.length}</span><span>Total quantity: {totals.quantity}</span><span>Subtotal {currency(totals.subtotal)}</span><span>GST {currency(totals.gst)}</span><strong>Total payable {currency(totals.amount)}</strong></div>
+          {medicinePagination()}<p className="rx-dose-note">Morning, afternoon and evening values are units per dose. Quantity is calculated from doses × days and can be adjusted.</p><div className="rx-totals"><span>Medicines: {draft.medicines.length}</span><span>Total quantity: {totals.quantity}</span><span>Medicine Subtotal: {currency(totals.subtotal)}</span><span>Discount: {currency(totals.discount)}</span><span>Taxable Amount: {currency(totals.taxableAmount)}</span><span>GST (Consolidated): {currency(totals.gst)}</span><strong>Grand Total: {currency(totals.amount)}</strong></div>
         </section>}
         <footer className="rx-footer"><p><FiCreditCard />{medicinesStep ? 'Next: payment method and billing' : 'Next: add medicines and dose schedules'}</p><div>{medicinesStep ? <button type="button" disabled={busy} onClick={() => navigate(stepUrl('patient'))}>Back</button> : null}<button type="button" disabled={busy || photoLoading} onClick={saveDraft}>Save Draft</button><button className="rx-primary" type="submit" disabled={busy || cameraActive || photoLoading}>{busy ? 'Please wait...' : medicinesStep ? 'Proceed to Payment' : 'Next: Add Medicines'}<FiArrowRight /></button></div></footer>
       </form>}

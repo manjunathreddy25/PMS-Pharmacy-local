@@ -21,6 +21,7 @@ public sealed class PublicPharmacySubscriptionController(
     AppDbContext db,
     PharmacySubscriptionCashfree gateway,
     PharmacySubscriptionProvisioningService provisioning,
+    SubscriptionEntitlementService entitlementService,
     IEmailService emailService,
     IConfiguration configuration,
     IWebHostEnvironment environment,
@@ -111,9 +112,25 @@ public sealed class PublicPharmacySubscriptionController(
             CreatedByUserId = request.ReviewedByUserId, CreatedAt = now
         };
         db.Users.Add(admin);
+        if (request.PharmacyId.HasValue)
+        {
+            var limitErr = await entitlementService.CheckAdminLimitAsync(request.PharmacyId.Value, 1, ct);
+            if (limitErr is not null)
+                return limitErr;
+        }
+
         await db.SaveChangesAsync(ct);
-        db.UserPermissions.AddRange(AuthDemo.Constants.PermissionModules.PharmacyAdmin
-            .Distinct(StringComparer.OrdinalIgnoreCase).Select(module => new UserPermission
+        var grantedModules = AuthDemo.Constants.PermissionModules.PharmacyAdmin
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(request.AllowedPermissionKeysJson))
+        {
+            var allowedKeys = SubscriptionEntitlementService.ParseAllowlisted(
+                request.AllowedPermissionKeysJson,
+                SubscriptionEntitlementService.ServerAllowlistedPermissions);
+            grantedModules = grantedModules.Where(m => allowedKeys.Contains(m));
+        }
+
+        db.UserPermissions.AddRange(grantedModules.Select(module => new UserPermission
             {
                 UserId = admin.Id, Module = module, CanView = true, CanCreate = true,
                 CanEdit = true, CanDelete = true, AssignedByUserId = request.ReviewedByUserId!.Value,
@@ -171,8 +188,10 @@ public sealed class PublicPharmacySubscriptionController(
             });
         }
 
+        var normalizedPlanCode = input.PlanCode?.Trim();
         var plan = await db.PharmacySubscriptionPlans.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == input.PlanId && x.IsPublished, ct);
+            .SingleOrDefaultAsync(x => x.IsPublished &&
+                (input.PlanId > 0 ? x.Id == input.PlanId : x.Code == normalizedPlanCode), ct);
         if (plan is null)
             return NotFound(new { message = "This plan is unavailable.", correlationId, retryable = false });
 
@@ -184,7 +203,8 @@ public sealed class PublicPharmacySubscriptionController(
         if (amountPaise is null || amountPaise <= 0)
             return BadRequest(new { message = "This billing cycle is unavailable for the selected plan.", correlationId, retryable = false });
 
-        if (plan.BranchLimit is int limit && input.BranchCount > limit)
+        var effectiveBranchLimit = plan.MaxBranches ?? plan.BranchLimit;
+        if (effectiveBranchLimit is int limit && input.BranchCount > limit)
             return BadRequest(new { message = "The requested branch count exceeds the selected plan limit.", correlationId, retryable = false });
 
         var trimmedFullName = input.FullName.Trim();
@@ -324,8 +344,17 @@ public sealed class PublicPharmacySubscriptionController(
             existingRequest = new PharmacySubscriptionRequest
             {
                 PlanId = plan.Id,
+                PlanCode = plan.Code,
                 PlanName = plan.Name,
-                BranchLimit = plan.BranchLimit,
+                BranchLimit = effectiveBranchLimit,
+                MaxAdmins = plan.MaxAdmins,
+                MaxPharmacists = plan.MaxPharmacists,
+                MaxBranches = effectiveBranchLimit,
+                AllowedRolesJson = plan.AllowedRolesJson,
+                AllowedPermissionKeysJson = plan.AllowedPermissionKeysJson,
+                FeaturesJson = plan.FeaturesJson,
+                EntitlementVersion = plan.EntitlementVersion,
+                CorrelationId = correlationId,
                 QuotedAmountPaise = amountPaise.Value,
                 BillingIntervalMonths = billingMonths,
                 FullName = trimmedFullName,
@@ -347,6 +376,7 @@ public sealed class PublicPharmacySubscriptionController(
         else
         {
             existingRequest.PlatformCredentialVersionId ??= creds.VersionId;
+            existingRequest.CorrelationId ??= correlationId;
             existingRequest.InvitationHash = returnTokenHash;
             existingRequest.InvitationExpiresAt = now.AddHours(24);
         }

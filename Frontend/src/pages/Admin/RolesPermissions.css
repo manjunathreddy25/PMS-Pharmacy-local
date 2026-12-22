@@ -434,34 +434,41 @@
 }
 
 .admin-permissions-save-btn {
-  height: 40px;
+  min-height: var(--btn-height-md, 38px);
   min-width: 100px;
-  padding: 0 24px;
-  border-radius: 8px;
-  background: #16a34a;
+  padding: 0 22px;
+  border-radius: var(--btn-radius-md, 9px);
+  background: var(--btn-success, #10b981);
   color: #ffffff;
-  font-size: 13px;
-  font-weight: 700;
-  border: none;
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
+  border: 1px solid var(--btn-success-hover, #059669);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  box-shadow: 0 3px 10px rgba(22, 163, 74, 0.25);
-  transition: all 0.15s ease;
+  gap: 7px;
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.24);
+  transition: var(--btn-transition, all 0.16s ease);
 }
 
 .admin-permissions-save-btn:hover:not(:disabled) {
-  background: #15803d;
-  box-shadow: 0 4px 14px rgba(22, 163, 74, 0.35);
+  background: var(--btn-success-hover, #059669);
+  border-color: var(--btn-success-active, #047857);
+  box-shadow: 0 5px 14px rgba(5, 150, 105, 0.32);
   transform: translateY(-1px);
 }
 
+.admin-permissions-save-btn:focus-visible {
+  outline: 2px solid var(--btn-success, #10b981);
+  outline-offset: 2px;
+}
+
 .admin-permissions-save-btn:disabled {
-  opacity: 0.6;
+  opacity: var(--btn-disabled-opacity, 0.55);
   cursor: not-allowed;
   transform: none;
+  box-shadow: none;
 }
 
 /* Button-based checkbox and column toggle - 0px scroll jump */

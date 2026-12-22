@@ -123,12 +123,19 @@
 }
 
 .subscription-payment-records { margin: 24px 0; padding: 20px; border: 1px solid var(--pms-border, #c5ebe7); border-radius: 14px; background: var(--pms-surface, #fff); color: var(--pms-text, #123a4c); min-width: 0; }
-.subscription-payment-records header, .subscription-payment-records nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.subscription-payment-records h2, .subscription-payment-records h3 { margin: 0 0 8px; }
+.subscription-payment-records header, .subscription-payment-records nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.subscription-payment-records header { align-items: flex-start; }
+.subscription-payment-records header > div { flex: 1 1 320px; min-width: 0; }
+.subscription-payment-records header > div p { margin: 0; }
+.subscription-payment-records h2, .subscription-payment-records h3 { margin: 0 0 6px; }
 .subscription-payment-records p { color: var(--pms-muted, #5e7983); line-height: 1.5; }
 .subscription-payment-records [role="alert"] { color: #b91c1c; }
-.subscription-payment-records button { padding: 8px 12px; border: 1px solid var(--pms-border, #c5ebe7); border-radius: 8px; background: var(--pms-surface, #fff); color: var(--pms-text, #123a4c); cursor: pointer; }
-.subscription-payment-records button:disabled { opacity: .55; cursor: default; }
+.subscription-payment-records button { padding: 8px 12px; border: 1px solid var(--pms-border, #c5ebe7); border-radius: 8px; background: var(--pms-surface, #fff); color: var(--pms-text, #123a4c); cursor: pointer; font-weight: 600; transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+.subscription-payment-records button:hover:not(:disabled) { border-color: var(--pms-accent, #0bb5aa); background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #fff)); }
+.subscription-payment-records button:disabled { opacity: .6; cursor: default; }
+.subscription-payment-records .subscription-refresh-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex-shrink: 0; white-space: nowrap; min-height: 38px; padding: 0 14px; border-radius: 9px; font-size: 13px; font-weight: 700; }
+.subscription-payment-records .subscription-refresh-btn svg.is-spinning { animation: subRefreshSpin 0.8s linear infinite; }
+@keyframes subRefreshSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .subscription-payment-table { overflow-x: auto; margin: 16px 0; }
 .subscription-payment-table table { width: 100%; border-collapse: collapse; text-align: left; }
 .subscription-payment-table th, .subscription-payment-table td { padding: 12px; border-bottom: 1px solid var(--pms-border, #c5ebe7); vertical-align: top; }

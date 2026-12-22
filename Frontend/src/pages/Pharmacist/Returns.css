@@ -11,8 +11,8 @@
 .pr-returns svg { width: 19px; height: 19px; flex-shrink: 0; }
 .pr-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
 .pr-tabs a { margin-left: auto; }
-.pr-returns .pr-primary, .pr-tabs button[aria-pressed="true"], .pr-tabs button.is-active { background: var(--pms-gradient, linear-gradient(120deg, var(--pms-accent, #b33f68), var(--pms-accent-strong, #76213e))) !important; color: #ffffff !important; border-color: transparent !important; }
-.pr-returns .pr-primary:hover:not(:disabled), .pr-tabs button[aria-pressed="true"]:hover:not(:disabled), .pr-tabs button.is-active:hover:not(:disabled) { background: var(--pms-gradient, linear-gradient(120deg, var(--pms-accent, #b33f68), var(--pms-accent-strong, #76213e))) !important; color: #ffffff !important; border-color: transparent !important; filter: brightness(0.92); }
+.pr-returns .pr-primary, .pr-returns .pr-tabs button[aria-pressed="true"], .pr-returns .pr-tabs button.is-active { background: var(--pms-gradient, linear-gradient(120deg, var(--pms-accent, #b33f68), var(--pms-accent-strong, #76213e))); color: #ffffff; border-color: transparent; }
+.pr-returns .pr-primary:hover:not(:disabled), .pr-returns .pr-tabs button[aria-pressed="true"]:hover:not(:disabled), .pr-returns .pr-tabs button.is-active:hover:not(:disabled) { background: var(--pms-gradient, linear-gradient(120deg, var(--pms-accent, #b33f68), var(--pms-accent-strong, #76213e))); color: #ffffff; border-color: transparent; filter: brightness(0.92); }
 .pr-card { min-width: 0; padding: 20px; border-radius: 15px; border: 1px solid var(--pms-border, #dce4ec); background: var(--pms-surface, white); }
 .pr-card-heading { margin-bottom: 20px; }
 .pr-returns fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
@@ -55,5 +55,26 @@
 .pr-patient-badge { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; background: color-mix(in srgb, var(--pms-accent, #b33f68) 12%, white); color: var(--pms-accent-strong, #76213e); font-size: 11px; font-weight: 700; }
 .pr-patient-bills { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
 .pr-returns .pr-bill-pill { min-height: 30px; padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+.pr-details { align-items: start; }
+.pr-details > label { display: flex; flex-direction: column; justify-content: flex-start; gap: 8px; line-height: 20px; }
+.pr-details > label > :is(input, select) { height: 44px; min-height: 44px; flex: 0 0 44px; }
+.pr-details > label > small { margin: 0; line-height: 18px; }
+.pr-returns .pr-return-lines { table-layout: fixed; min-width: 1100px; }
+.pr-return-lines th:nth-child(1) { width: 24%; }
+.pr-return-lines th:nth-child(2) { width: 23%; }
+.pr-return-lines th:nth-child(3) { width: 12%; }
+.pr-return-lines th:nth-child(4) { width: 15%; }
+.pr-return-lines th:nth-child(5) { width: 19%; }
+.pr-return-lines th:nth-child(6) { width: 7%; }
+.pr-returns .pr-return-lines :is(th, td) { min-width: 0; padding: 12px; vertical-align: top; }
+.pr-returns .pr-return-lines td { width: auto; }
+.pr-returns .pr-return-lines th { line-height: 18px; white-space: normal; }
+.pr-returns .pr-return-lines :is(input, select) { height: 44px; min-height: 44px; margin: 0; }
+.pr-returns .pr-return-lines select { padding-right: 28px; text-overflow: ellipsis; }
+.pr-returns .pr-return-lines td:nth-child(4) { padding-top: 24px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pr-returns .pr-return-lines td:last-child button { width: 40px; min-height: 44px; padding: 8px; }
+.pr-returns .pr-return-lines td small { margin-top: 6px; padding-top: 0; }
+.pr-medicine-options { display: grid; gap: 4px; max-height: 220px; overflow-y: auto; margin-top: 6px; padding: 6px; border: 1px solid var(--pms-border, #dce4ec); border-radius: 8px; background: var(--pms-surface, white); }
+.pr-returns .pr-medicine-options button { justify-content: flex-start; text-align: left; width: 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 @media (max-width: 900px) { .pr-details { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pr-bottom { grid-template-columns: 1fr; gap: 16px; } }
 @media (max-width: 600px) { .pr-card { padding: 14px; } .pr-details { grid-template-columns: 1fr; } .pr-footer { align-items: stretch; } .pr-footer > button { width: 100%; } .pr-tabs a { margin-left: 0; } }

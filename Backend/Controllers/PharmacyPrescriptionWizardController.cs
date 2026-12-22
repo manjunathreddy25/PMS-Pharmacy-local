@@ -39,8 +39,9 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PharmacyWorkflowAccess _access;
-    public PharmacyPrescriptionWizardController(AppDbContext db, PharmacyWorkflowAccess access)
-    { _db = db; _access = access; }
+    private readonly IPharmacyRealtimeNotifier? _realtime;
+    public PharmacyPrescriptionWizardController(AppDbContext db, PharmacyWorkflowAccess access, IPharmacyRealtimeNotifier? realtime = null)
+    { _db = db; _access = access; _realtime = realtime; }
 
     [HttpGet("patients")]
     public async Task<IActionResult> Patients([FromQuery] string? search, [FromQuery] int? branchId, [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken cancellationToken = default)
@@ -265,6 +266,8 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
         }
 
         await _db.SaveChangesAsync(); await tx.CommitAsync();
+        if (_realtime != null)
+            try { await _realtime.PublishReportsChangedAsync(a.Pharmacy, a.Branch, new[] { "prescriptions", "reports" }); } catch { }
         return StatusCode(201, new { data = new { prescriptionId = rx.Id, patientId = patient.PharmacyPatientId, status = rx.Status,
             acceptedEvidenceId = draft.AcceptedEvidenceId,
             totalQuantity = draft.Lines.Sum(x => x.Quantity), estimatedMedicineTotal = draft.Lines.Sum(x => x.Amount),

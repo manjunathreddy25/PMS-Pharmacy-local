@@ -1,0 +1,330 @@
+/* ==========================================================================
+   PMS Centralized Button Design System
+   Single source of truth for button tokens, variants, sizes, and states.
+   Inherits active dashboard theme variables from themeManager.js:
+     --pms-accent, --pms-accent-strong, --pms-gradient,
+     --pms-surface, --pms-page-bg, --pms-text, --pms-muted, --pms-border
+   ========================================================================== */
+
+:root {
+  /* Sizing & Geometry */
+  --btn-height-sm: 32px;
+  --btn-height-md: 38px;
+  --btn-height-lg: 44px;
+  --btn-radius-sm: 8px;
+  --btn-radius-md: 9px;
+  --btn-radius-lg: 11px;
+  --btn-border-width: 1px;
+  --btn-gap: 7px;
+  --btn-icon-size: 16px;
+  --btn-icon-btn-size: 32px;
+  --btn-font-size-sm: 12px;
+  --btn-font-size-md: 13px;
+  --btn-font-size-lg: 14px;
+  --btn-font-weight: 600;
+  --btn-transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease, opacity 0.16s ease, filter 0.16s ease;
+
+  /* Semantic Colors (consistent across all themes) */
+  --btn-success: #10b981;
+  --btn-success-hover: #059669;
+  --btn-success-active: #047857;
+  --btn-success-text: #047857;
+  --btn-success-soft: #ecfdf5;
+  --btn-success-border: #a7f3d0;
+
+  --btn-danger: #ef4444;
+  --btn-danger-hover: #dc2626;
+  --btn-danger-active: #b91c1c;
+  --btn-danger-text: #dc2626;
+  --btn-danger-soft: #fef2f2;
+  --btn-danger-border: #fecaca;
+
+  --btn-warning: #f59e0b;
+  --btn-warning-hover: #d97706;
+  --btn-warning-active: #b45309;
+  --btn-warning-text: #b45309;
+  --btn-warning-soft: #fffbeb;
+  --btn-warning-border: #fde68a;
+
+  --btn-info-text: #0369a1;
+  --btn-info-soft: #e0f2fe;
+  --btn-info-border: #bae6fd;
+
+  --btn-disabled-opacity: 0.55;
+  --btn-focus-ring: 0 0 0 3px color-mix(in srgb, var(--pms-accent, #0bb5aa) 24%, transparent);
+}
+
+[data-pms-color-mode="dark"] {
+  --btn-success-text: #6ee7b7;
+  --btn-success-soft: color-mix(in srgb, #10b981 18%, var(--pms-surface, #122130));
+  --btn-success-border: color-mix(in srgb, #10b981 42%, transparent);
+
+  --btn-danger-text: #fca5a5;
+  --btn-danger-soft: color-mix(in srgb, #ef4444 18%, var(--pms-surface, #122130));
+  --btn-danger-border: color-mix(in srgb, #ef4444 42%, transparent);
+
+  --btn-warning-text: #fcd34d;
+  --btn-warning-soft: color-mix(in srgb, #f59e0b 18%, var(--pms-surface, #122130));
+  --btn-warning-border: color-mix(in srgb, #f59e0b 42%, transparent);
+
+  --btn-info-text: #7dd3fc;
+  --btn-info-soft: color-mix(in srgb, #0ea5e9 18%, var(--pms-surface, #122130));
+  --btn-info-border: color-mix(in srgb, #0ea5e9 42%, transparent);
+}
+
+/* Base Reusable Button */
+.pms-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--btn-gap);
+  min-height: var(--btn-height-md);
+  padding: 0 16px;
+  border: var(--btn-border-width) solid transparent;
+  border-radius: var(--btn-radius-md);
+  font-family: inherit;
+  font-size: var(--btn-font-size-md);
+  font-weight: var(--btn-font-weight);
+  line-height: 1.2;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  user-select: none;
+  transition: var(--btn-transition);
+  box-sizing: border-box;
+}
+
+.pms-btn svg {
+  width: var(--btn-icon-size);
+  height: var(--btn-icon-size);
+  flex-shrink: 0;
+}
+
+.pms-btn:focus-visible {
+  outline: 2px solid var(--pms-accent, #0bb5aa);
+  outline-offset: 2px;
+}
+
+.pms-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.pms-btn:disabled,
+.pms-btn[aria-disabled="true"] {
+  opacity: var(--btn-disabled-opacity);
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Sizes */
+.pms-btn-sm {
+  min-height: var(--btn-height-sm);
+  padding: 0 12px;
+  border-radius: var(--btn-radius-sm);
+  font-size: var(--btn-font-size-sm);
+  gap: 5px;
+}
+
+.pms-btn-sm svg {
+  width: 14px;
+  height: 14px;
+}
+
+.pms-btn-lg {
+  min-height: var(--btn-height-lg);
+  padding: 0 22px;
+  border-radius: var(--btn-radius-lg);
+  font-size: var(--btn-font-size-lg);
+  gap: 8px;
+}
+
+/* Variant: Primary (theme-derived) */
+.pms-btn-primary {
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: #ffffff;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 24%, transparent);
+}
+
+.pms-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--pms-accent, #0bb5aa) 32%, transparent);
+}
+
+/* Variant: Secondary (theme-surface) */
+.pms-btn-secondary {
+  background: var(--pms-surface, #ffffff);
+  border-color: var(--pms-border, #cbd5e1);
+  color: var(--pms-text, #1e293b);
+}
+
+.pms-btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
+}
+
+/* Variant: Success (semantic green) */
+.pms-btn-success {
+  background: var(--btn-success);
+  border-color: var(--btn-success-hover);
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.22);
+}
+
+.pms-btn-success:hover:not(:disabled) {
+  background: var(--btn-success-hover);
+  border-color: var(--btn-success-active);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(5, 150, 105, 0.3);
+}
+
+/* Variant: Danger (semantic red) */
+.pms-btn-danger {
+  background: var(--btn-danger);
+  border-color: var(--btn-danger-hover);
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(239, 68, 68, 0.2);
+}
+
+.pms-btn-danger:hover:not(:disabled) {
+  background: var(--btn-danger-hover);
+  border-color: var(--btn-danger-active);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(220, 38, 38, 0.28);
+}
+
+.pms-btn-danger-outline {
+  background: var(--pms-surface, #ffffff);
+  border-color: var(--btn-danger-border);
+  color: var(--btn-danger-text);
+}
+
+.pms-btn-danger-outline:hover:not(:disabled) {
+  background: var(--btn-danger-soft);
+  border-color: var(--btn-danger);
+  color: var(--btn-danger-hover);
+}
+
+/* Variant: Warning (semantic amber) */
+.pms-btn-warning {
+  background: var(--btn-warning);
+  border-color: var(--btn-warning-hover);
+  color: #1f2937;
+  box-shadow: 0 3px 10px rgba(245, 158, 11, 0.22);
+}
+
+.pms-btn-warning:hover:not(:disabled) {
+  background: var(--btn-warning-hover);
+  border-color: var(--btn-warning-active);
+  color: #111827;
+  transform: translateY(-1px);
+}
+
+/* Variant: Outline (theme accent) */
+.pms-btn-outline {
+  background: transparent;
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
+}
+
+.pms-btn-outline:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 10%, var(--pms-surface, #ffffff));
+}
+
+/* Variant: Ghost */
+.pms-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--pms-text, #334155);
+}
+
+.pms-btn-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 10%, transparent);
+  color: var(--pms-accent-strong, #007d79);
+}
+
+/* Variant: Icon Button */
+.pms-btn-icon {
+  width: var(--btn-icon-btn-size);
+  height: var(--btn-icon-btn-size);
+  min-height: var(--btn-icon-btn-size);
+  padding: 0;
+  border-radius: var(--btn-radius-sm);
+  background: var(--pms-surface, #ffffff);
+  border: 1px solid var(--pms-border, #cbd5e1);
+  color: var(--pms-accent-strong, #007d79);
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+
+.pms-btn-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.pms-btn-icon:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 12%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  transform: translateY(-1px);
+}
+
+/* Global accessible focus ring & disabled state consistency for standard button families */
+:is(
+  .btn-primary, .btn-secondary, .btn-primary-global, .btn-secondary-global,
+  .sa-btn-primary, .sa-btn-secondary, .admin-btn-primary,
+  .med-btn, .stock-btn, .transfer-btn, .po-btn, .sup-btn,
+  .sub-btn, .admins-primary-button, .admins-submit-button, .admins-cancel-button,
+  .admins-filter-button, .pharmacist-btn, .pharmacist-action-btn,
+  .row-action-button, .admin-action-button, .super-admin-action-button,
+  .clinic-action-button, .permissions-icon-button
+):focus-visible {
+  outline: 2px solid var(--pms-accent, #0bb5aa);
+  outline-offset: 2px;
+}
+
+:is(
+  .btn-primary, .btn-secondary, .btn-primary-global, .btn-secondary-global,
+  .sa-btn-primary, .sa-btn-secondary, .admin-btn-primary,
+  .med-btn, .stock-btn, .transfer-btn, .po-btn, .sup-btn,
+  .sub-btn, .admins-primary-button, .admins-submit-button, .admins-cancel-button,
+  .admins-filter-button, .pharmacist-btn, .pharmacist-action-btn,
+  .row-action-button, .admin-action-button, .super-admin-action-button,
+  .clinic-action-button, .permissions-icon-button
+):disabled {
+  opacity: var(--btn-disabled-opacity);
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Utility class for inline retry buttons */
+.pms-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--btn-height-sm);
+  padding: 0 16px;
+  border-radius: var(--btn-radius-sm);
+  border: 1px solid var(--pms-accent, #0bb5aa);
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
+  color: #ffffff;
+  font-size: var(--btn-font-size-md);
+  font-weight: var(--btn-font-weight);
+  cursor: pointer;
+  transition: var(--btn-transition);
+}
+
+.pms-retry-btn:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
+}
+
+.pms-retry-btn:focus-visible {
+  outline: 2px solid var(--pms-accent, #0bb5aa);
+  outline-offset: 2px;
+}

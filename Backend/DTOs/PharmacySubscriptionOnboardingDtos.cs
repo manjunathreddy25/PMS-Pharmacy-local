@@ -32,7 +32,8 @@ public sealed class AcceptPharmacyInvitationRequest : IValidatableObject
 
 public sealed class PublicPharmacyCheckoutRequest : IValidatableObject
 {
-    [Range(1, int.MaxValue)] public int PlanId { get; init; }
+    public int PlanId { get; init; }
+    [StringLength(64)] public string? PlanCode { get; init; }
     public string? BillingCycle { get; init; }
     public string? BillingFrequency { get; init; }
     [Required, StringLength(150)] public string FullName { get; init; } = "";
@@ -50,6 +51,9 @@ public sealed class PublicPharmacyCheckoutRequest : IValidatableObject
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
+        if (PlanId <= 0 && string.IsNullOrWhiteSpace(PlanCode))
+            yield return new ValidationResult("Either PlanId or PlanCode is required.", new[] { nameof(PlanId) });
+
         var cycle = ResolveBillingCycle();
         if (cycle is not ("monthly" or "annual"))
             yield return new ValidationResult("BillingCycle must be 'monthly' or 'annual'.", new[] { nameof(BillingCycle) });

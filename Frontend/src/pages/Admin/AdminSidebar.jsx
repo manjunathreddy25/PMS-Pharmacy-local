@@ -4,6 +4,7 @@ import { adminNavigation } from './adminNavigation'
 import { hasPermission, readAdminPermissions } from '../../config/permissions'
 import { useNotificationCount } from '../../services/notificationManager'
 import PmsBrandLogo from '../../components/PmsBrandLogo'
+import { useBranding } from '../../components/useBranding'
 import './AdminSidebar.css'
 
 const AdminSidebarUnreadBadge = memo(function AdminSidebarUnreadBadge() {
@@ -42,7 +43,9 @@ function getStoredPharmacyTitle() {
 function AdminSidebar({ activeLabel, hospitalName = 'PMS', branchName = 'Admin Console' }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const [appName, setAppName] = useState(getStoredAppName)
+  const branding = useBranding()
+  const [localAppName, setLocalAppName] = useState(getStoredAppName)
+  const appName = branding?.pharmacyName || branding?.appName || localAppName
   const [currentPharmacyName, setCurrentPharmacyName] = useState(() => getStoredPharmacyTitle() || branchName || 'Admin Console')
   const [permissions, setPermissions] = useState(readAdminPermissions)
 
@@ -50,9 +53,9 @@ function AdminSidebar({ activeLabel, hospitalName = 'PMS', branchName = 'Admin C
     function handleSettings(e) {
       const updated = e.detail?.appName !== undefined ? e.detail.appName : (typeof e.detail === 'string' ? e.detail : '')
       if (typeof updated === 'string' && updated.trim()) {
-        setAppName(updated.trim())
+        setLocalAppName(updated.trim())
       } else {
-        setAppName(getStoredAppName())
+        setLocalAppName(getStoredAppName())
       }
     }
 
@@ -106,7 +109,7 @@ function AdminSidebar({ activeLabel, hospitalName = 'PMS', branchName = 'Admin C
     <aside className="branch-admin-sidebar" aria-label="Admin navigation">
       {/* Brand Header */}
       <div className="branch-admin-brand" onClick={() => navigate('/admin/dashboard')} role="button" tabIndex={0}>
-        <PmsBrandLogo className="branch-admin-brand-mark" alt={`${appName || hospitalName || 'PMS'} logo`} />
+        <PmsBrandLogo scope="pharmacy" className="branch-admin-brand-mark" alt={`${appName || hospitalName || 'PMS'} logo`} />
         <div className="branch-admin-brand-copy">
           <strong>{appName || hospitalName || 'PMS'}</strong>
           <small title={currentPharmacyName || branchName || undefined}>Admin Console</small>

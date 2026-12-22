@@ -10,6 +10,7 @@ function PublicBrandLogo({
   maxWidth = 112,
   maxHeight = 36,
   subtitle = 'Pharmacy Management System',
+  showText = true,
 }) {
   const branding = useBranding()
   const appName = branding?.appName || 'PMS'
@@ -18,6 +19,7 @@ function PublicBrandLogo({
     <Link
       className={`pms-logo${light ? ' pms-logo--light' : ''}${className ? ` ${className}` : ''}`}
       to={to}
+      aria-label={!showText ? `${appName} home` : undefined}
     >
       <PmsBrandLogo
         className="pms-logo-mark"
@@ -25,10 +27,12 @@ function PublicBrandLogo({
         maxWidth={maxWidth}
         maxHeight={maxHeight}
       />
-      <span>
-        <strong>{appName}</strong>
-        {subtitle ? <small>{subtitle}</small> : null}
-      </span>
+      {showText ? (
+        <span>
+          <strong>{appName}</strong>
+          {subtitle ? <small>{subtitle}</small> : null}
+        </span>
+      ) : null}
     </Link>
   )
 }

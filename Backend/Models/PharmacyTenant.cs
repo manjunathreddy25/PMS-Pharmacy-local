@@ -40,6 +40,20 @@ public class PharmacyTenant
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }
 
+    // =====================================================
+    // BRANDING LOGO
+    // =====================================================
+
+    public byte[]? LogoData { get; set; }
+
+    [System.ComponentModel.DataAnnotations.MaxLength(64)]
+    public string? LogoContentType { get; set; }
+
+    [System.ComponentModel.DataAnnotations.MaxLength(255)]
+    public string? LogoFileName { get; set; }
+
+    public DateTime? LogoUpdatedAt { get; set; }
+
 
     // =====================================================
     // BRANCHES

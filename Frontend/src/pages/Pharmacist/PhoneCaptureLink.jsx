@@ -4,7 +4,7 @@ import { captureLink, captureRequest } from './mobileCaptureApi'
 import './MobilePrescriptionCapture.css'
 
 export default function PhoneCaptureLink({ draftId, onPhoto }) {
-  const [qr, setQr] = useState('')
+  const [qrState, setQrState] = useState({ link: '', dataUrl: '', error: '' })
   const [message, setMessage] = useState('Waiting for a photo from your phone…')
   const received = useRef(null)
   const callback = useRef(onPhoto)
@@ -13,13 +13,34 @@ export default function PhoneCaptureLink({ draftId, onPhoto }) {
 
   useEffect(() => {
     let active = true
-    if (!link) return
-    QRCode.toDataURL(link, { width: 220, margin: 2 }).then(value => { if (active) setQr(value) }).catch(() => { if (active) setMessage('Use the link below to open the camera page.') })
+    if (!link) return undefined
+    const generateDataUrl = QRCode?.toDataURL || QRCode?.default?.toDataURL
+
+    Promise.resolve()
+      .then(() => {
+        if (typeof generateDataUrl !== 'function') {
+          throw new Error('QR code generator is unavailable.')
+        }
+        return generateDataUrl(link, { width: 220, margin: 2 })
+      })
+      .then((value) => {
+        if (active) setQrState({ link, dataUrl: value, error: '' })
+      })
+      .catch(() => {
+        if (active) {
+          setQrState({
+            link,
+            dataUrl: '',
+            error: 'Unable to generate QR code. Use the link below to open the camera page.',
+          })
+        }
+      })
+
     return () => { active = false }
   }, [link])
 
   useEffect(() => {
-    if (!draftId) return
+    if (!draftId) return undefined
     const controller = new AbortController()
     let timer
     received.current = null
@@ -45,5 +66,23 @@ export default function PhoneCaptureLink({ draftId, onPhoto }) {
   }, [draftId])
 
   if (!draftId) return <div className="rx-phone-capture">Enter patient details and save the draft to create a phone camera link.</div>
-  return <div className="rx-phone-capture"><strong>Take photo using your phone</strong><p>Scan this QR code with your phone camera. Sign in as the same pharmacist on the phone.</p>{qr ? <img src={qr} alt="QR code for this prescription's phone camera page" /> : null}<a href={link} target="_blank" rel="noopener noreferrer">{link}</a><p role="status">{message}</p>{['localhost', '127.0.0.1'].includes(window.location.hostname) ? <p>Open the desktop app using its shared HTTPS address first. A phone cannot connect to this computer through localhost.</p> : null}</div>
+
+  const qrLoading = Boolean(link) && qrState.link !== link
+  const qr = qrState.link === link ? qrState.dataUrl : ''
+  const qrError = qrState.link === link ? qrState.error : ''
+
+  return (
+    <div className="rx-phone-capture">
+      <strong>Take photo using your phone</strong>
+      <p>Scan this QR code with your phone camera. Sign in as the same pharmacist on the phone.</p>
+      {qrLoading ? <p role="status">Generating QR code…</p> : null}
+      {qr ? <img src={qr} alt="QR code for this prescription's phone camera page" /> : null}
+      {qrError ? <p role="alert">{qrError}</p> : null}
+      <a href={link} target="_blank" rel="noopener noreferrer">{link}</a>
+      <p role="status">{message}</p>
+      {['localhost', '127.0.0.1'].includes(window.location.hostname) ? (
+        <p>Open the desktop app using its shared HTTPS address first. A phone cannot connect to this computer through localhost.</p>
+      ) : null}
+    </div>
+  )
 }

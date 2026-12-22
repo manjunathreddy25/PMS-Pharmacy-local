@@ -1,3 +1,6 @@
+import { calculateConsolidatedMedicineGst } from '../../components/billSummaryModel.js'
+import { checkBatchEligibility, expiryDateIso } from '../../components/expiryAlertModel.js'
+
 function recordKey() { return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}` }
 
 export function newMedicine() {
@@ -26,20 +29,100 @@ export function updateMedicine(row, field, value) {
   return next
 }
 
-export function normalizeMedicineGst(item = {}) {
-  const raw = item.gst ?? item.GST ?? item.gstRate ?? item.GSTRate ?? item.gstPercentage ?? item.GSTPercentage ?? item.taxRate ?? item.TaxRate ?? 0
-  const rate = Number(raw)
-  const gstRate = Number.isFinite(rate) && rate >= 0 && rate <= 100 ? rate : 0
-  const applicable = item.gstApplicable ?? item.GstApplicable ?? item.GSTApplicable
-  return { gstApplicable: applicable == null ? gstRate > 0 : applicable === true || applicable === 'true', gstRate: String(gstRate) }
+export const DEFAULT_PHARMACY_GST_RATE = 18
+
+export function resolveDefaultGstRate() {
+  try {
+    const readJson = (storage, key) => {
+      if (!storage || !key) return null
+      const raw = storage.getItem(key)
+      if (!raw) return null
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' ? parsed : null
+    }
+    const assignment =
+      readJson(typeof sessionStorage !== 'undefined' ? sessionStorage : null, 'pharmacistAssignment') ||
+      readJson(typeof localStorage !== 'undefined' ? localStorage : null, 'pharmacistAssignment') ||
+      readJson(typeof sessionStorage !== 'undefined' ? sessionStorage : null, 'pharmacistUser') ||
+      readJson(typeof localStorage !== 'undefined' ? localStorage : null, 'pharmacistUser') ||
+      {}
+    const pharmacyId = assignment.pharmacyId ?? assignment.PharmacyId ?? ''
+    const cleanPharmacyScope = pharmacyId
+      ? `pharmacySettings_pharmacy_${String(pharmacyId).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`
+      : ''
+    const storageKeys = [cleanPharmacyScope, 'pharmacySettings'].filter(Boolean)
+    const sources = [assignment]
+    for (const key of storageKeys) {
+      if (typeof sessionStorage !== 'undefined') sources.push(readJson(sessionStorage, key))
+      if (typeof localStorage !== 'undefined') sources.push(readJson(localStorage, key))
+    }
+    for (const source of sources) {
+      if (!source || typeof source !== 'object') continue
+      const raw = source.taxGSTRate ?? source.TaxGSTRate ?? source.taxRate ?? source.gstRate ?? source.GSTRate
+      if (raw !== undefined && raw !== null && raw !== '') {
+        const rate = Number(raw)
+        if (Number.isFinite(rate) && rate >= 0 && rate <= 100) return rate
+      }
+    }
+  } catch {
+    // Ignore storage access errors and fall back to standard pharmacy GST rate.
+  }
+  return DEFAULT_PHARMACY_GST_RATE
 }
 
-export function prescriptionTotals(medicines, { includeTaxBreakdown = false } = {}) {
-  const base = medicines.map((row) => Math.round(Number(row.quantity || 0) * Math.round(Number(row.unitPrice || 0) * 100)))
-  const taxes = medicines.map((row, index) => row.gstApplicable ? Math.round(base[index] * Number(row.gstRate || 0) / 100) : 0)
-  const subtotal = base.reduce((sum, paise) => sum + paise, 0)
-  const gst = taxes.reduce((sum, paise) => sum + paise, 0)
-  return { quantity: medicines.reduce((sum, row) => sum + Number(row.quantity || 0), 0), amount: (subtotal + gst) / 100, ...(includeTaxBreakdown ? { subtotal: subtotal / 100, gst: gst / 100, taxes: taxes.map((paise) => paise / 100) } : {}), lines: base.map((paise, index) => (paise + taxes[index]) / 100) }
+export function normalizeMedicineGst(item = {}, defaultGstRate = 0) {
+  const raw = item.gst ?? item.GST ?? item.gstRate ?? item.GSTRate ?? item.gstPercentage ?? item.GSTPercentage ?? item.taxRate ?? item.TaxRate
+  const hasExplicitRate = raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))
+  const parsedRate = hasExplicitRate ? Number(raw) : 0
+  const applicable = item.gstApplicable ?? item.GstApplicable ?? item.GSTApplicable
+  const isExplicitFalse = applicable === false || applicable === 'false'
+  const isExplicitTrue = applicable === true || applicable === 'true'
+  const fallbackRate = Number.isFinite(Number(defaultGstRate)) && Number(defaultGstRate) > 0 && Number(defaultGstRate) <= 100
+    ? Number(defaultGstRate)
+    : 0
+
+  // Respect explicit medicine-level rates (including 0% exempt items) when present on the catalog record.
+  if (hasExplicitRate) {
+    const gstRate = parsedRate >= 0 && parsedRate <= 100 ? parsedRate : 0
+    return {
+      gstApplicable: applicable == null ? gstRate > 0 : isExplicitTrue,
+      gstRate: String(gstRate),
+    }
+  }
+
+  if (!isExplicitFalse && fallbackRate > 0) {
+    return {
+      gstApplicable: true,
+      gstRate: String(fallbackRate),
+    }
+  }
+
+  return {
+    gstApplicable: isExplicitTrue,
+    gstRate: '0',
+  }
+}
+
+export function prescriptionTotals(medicines, { includeTaxBreakdown = false, discount = 0, otherCharges = 0, igst = false } = {}) {
+  const summary = calculateConsolidatedMedicineGst(medicines, { discount, otherCharges, igst })
+  return {
+    quantity: summary.quantity,
+    amount: summary.grandTotal,
+    ...(includeTaxBreakdown
+      ? {
+          subtotal: summary.medicineSubtotal,
+          discount: summary.discount,
+          taxableAmount: summary.taxableAmount,
+          gst: summary.gstAmount,
+          cgst: summary.cgstAmount,
+          sgst: summary.sgstAmount,
+          igst: summary.igstAmount,
+          taxes: summary.taxes,
+          baseLines: summary.baseLines,
+        }
+      : {}),
+    lines: summary.lines,
+  }
 }
 
 export function validatePrescription(draft) {
@@ -95,7 +178,7 @@ export function savedRecord(response, type) {
   return { ...record, id: String(id) }
 }
 
-export function normalizeMedicineOption(item) {
+export function normalizeMedicineOption(item, defaultGstRate = 0) {
   if (!item || typeof item !== 'object') return null
   const name = String(
     item.name ||
@@ -158,17 +241,66 @@ export function normalizeMedicineOption(item) {
     name
   ).trim()
 
+  const rawGst = item.gst ?? item.GST ?? item.gstRate ?? item.GSTRate ?? item.gstPercentage ?? item.GSTPercentage ?? item.taxRate ?? item.TaxRate
+  const rawGstApplicable = item.gstApplicable ?? item.GstApplicable ?? item.GSTApplicable
+  const hasExplicitGst = (rawGst !== undefined && rawGst !== null && rawGst !== '') || (rawGstApplicable !== undefined && rawGstApplicable !== null)
+  const gstInfo = hasExplicitGst || defaultGstRate > 0
+    ? normalizeMedicineGst(item, defaultGstRate)
+    : { gstApplicable: undefined, gstRate: undefined }
+
   return {
     id,
     medicineId: item.medicineId ?? item.MedicineId ?? null,
-    ...normalizeMedicineGst(item),
+    ...gstInfo,
     name,
     medicineName: name,
     strength,
     unitPrice,
     stock,
     category: item.category || item.categoryName || '',
-    batchNumber: item.batchNumber || item.batchNo || ''
+    batchNumber: item.batchNumber || item.batchNo || '',
+    expiryDate: expiryDateIso(item),
+    expiryStatus: item.expiryStatus || item.ExpiryStatus || '',
+    isQuarantined: Boolean(item.isQuarantined || item.IsQuarantined),
+    isRecalled: Boolean(item.isRecalled || item.IsRecalled),
+    ...(Array.isArray(item.batches || item.Batches) ? { batches: item.batches || item.Batches } : {}),
+  }
+}
+
+export function resolveEligibleBatchForMedicine(med = {}) {
+  const batches = Array.isArray(med?.batches) ? med.batches : []
+  if (batches.length === 0) {
+    return checkBatchEligibility(med, { allowExpiringToday: true })
+  }
+  const activeBatches = batches.filter((b) => Number(b?.availablePieces ?? b?.remainingQuantity ?? b?.quantity ?? 0) > 0)
+  const pool = activeBatches.length > 0 ? activeBatches : batches
+  const validBatches = pool
+    .map((b) => ({ batch: b, check: checkBatchEligibility({ ...b, name: med.name || med.medicineName }, { allowExpiringToday: true }) }))
+    .filter((entry) => entry.check.eligible)
+    .sort((a, b) => (expiryDateIso(a.batch) || '9999-12-31').localeCompare(expiryDateIso(b.batch) || '9999-12-31'))
+
+  if (validBatches.length > 0) {
+    return { eligible: true, batch: validBatches[0].batch, reason: validBatches[0].check.reason }
+  }
+  const firstExpired = checkBatchEligibility({ ...pool[0], name: med.name || med.medicineName }, { allowExpiringToday: true })
+  return { eligible: false, batch: null, reason: firstExpired.reason }
+}
+
+export function validateMedicineExpiry(medicines = [], availableMeds = []) {
+  if (!Array.isArray(medicines) || !Array.isArray(availableMeds) || availableMeds.length === 0) return
+  for (const [index, row] of medicines.entries()) {
+    const rowId = row?.medicineId
+    const rowName = String(row?.medicineName || '').trim().toLowerCase()
+    if (!rowName && !rowId) continue
+    const match = availableMeds.find((m) =>
+      (rowId && m.medicineId != null && String(m.medicineId) === String(rowId)) ||
+      (rowName && String(m.name || m.medicineName || '').trim().toLowerCase() === rowName)
+    )
+    if (!match) continue
+    const check = resolveEligibleBatchForMedicine(match)
+    if (!check.eligible) {
+      throw new Error(`Row ${index + 1}: ${check.reason}`)
+    }
   }
 }
 

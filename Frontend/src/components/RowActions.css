@@ -1,26 +1,29 @@
 .row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 
 .row-action-button {
-  width: 34px;
-  height: 34px;
-  border: 0;
-  border-radius: 8px;
+  width: var(--btn-icon-btn-size, 32px);
+  height: var(--btn-icon-btn-size, 32px);
+  border: 1px solid var(--pms-border, #cbd5e1);
+  border-radius: var(--btn-radius-sm, 8px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  color: #1f2937;
-  background: #eef4ff;
-  transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+  padding: 0;
+  color: var(--pms-accent-strong, #1f2937);
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 10%, var(--pms-surface, #eef4ff));
+  transition: var(--btn-transition, transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease);
+  flex: 0 0 auto;
 }
 
 .row-action-button svg {
-  width: 17px;
-  height: 17px;
+  width: 15px;
+  height: 15px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -28,11 +31,74 @@
   stroke-linejoin: round;
 }
 
-.row-action-button.view { background: #e0f2fe; color: #0369a1; }
-.row-action-button.edit { background: #ecfdf5; color: #047857; }
+.row-action-button.view {
+  background: var(--btn-info-soft, #e0f2fe);
+  border-color: var(--btn-info-border, #bae6fd);
+  color: var(--btn-info-text, #0369a1);
+}
+.row-action-button.view:not(:disabled):hover {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
+}
+
+.row-action-button.edit {
+  background: var(--btn-success-soft, #ecfdf5);
+  border-color: var(--btn-success-border, #a7f3d0);
+  color: var(--btn-success-text, #047857);
+}
+.row-action-button.edit:not(:disabled):hover {
+  background: var(--btn-success-hover, #059669);
+  border-color: var(--btn-success-hover, #059669);
+  color: #ffffff;
+}
+
 .row-action-button.status,
-.row-action-button.status.is-active { background: #ecfdf5; color: #16a34a; }
-.row-action-button.status.is-inactive { background: #fff7ed; color: #c2410c; }
-.row-action-button.delete { background: #fee2e2; color: #b91c1c; }
-.row-action-button:disabled { opacity: 0.38; cursor: not-allowed; }
-.row-action-button:not(:disabled):hover { transform: translateY(-1px); filter: saturate(1.08); }
+.row-action-button.status.is-active {
+  background: var(--btn-success-soft, #ecfdf5);
+  border-color: var(--btn-success-border, #a7f3d0);
+  color: var(--btn-success-text, #16a34a);
+}
+.row-action-button.status:not(:disabled):hover,
+.row-action-button.status.is-active:not(:disabled):hover {
+  background: var(--btn-success-hover, #059669);
+  border-color: var(--btn-success-hover, #059669);
+  color: #ffffff;
+}
+
+.row-action-button.status.is-inactive {
+  background: var(--btn-warning-soft, #fff7ed);
+  border-color: var(--btn-warning-border, #fed7aa);
+  color: var(--btn-warning-text, #c2410c);
+}
+.row-action-button.status.is-inactive:not(:disabled):hover {
+  background: var(--btn-warning, #f59e0b);
+  border-color: var(--btn-warning-hover, #d97706);
+  color: #1f2937;
+}
+
+.row-action-button.delete {
+  background: var(--btn-danger-soft, #fee2e2);
+  border-color: var(--btn-danger-border, #fecaca);
+  color: var(--btn-danger-text, #b91c1c);
+}
+.row-action-button.delete:not(:disabled):hover {
+  background: var(--btn-danger-hover, #dc2626);
+  border-color: var(--btn-danger-hover, #dc2626);
+  color: #ffffff;
+}
+
+.row-action-button:disabled {
+  opacity: var(--btn-disabled-opacity, 0.45);
+  cursor: not-allowed;
+  transform: none;
+}
+
+.row-action-button:focus-visible {
+  outline: 2px solid var(--pms-accent, #0bb5aa);
+  outline-offset: 2px;
+}
+
+.row-action-button:not(:disabled):hover {
+  transform: translateY(-1px);
+}

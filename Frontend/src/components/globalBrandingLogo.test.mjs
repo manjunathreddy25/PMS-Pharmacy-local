@@ -281,10 +281,10 @@ for (const browserInfo of browsers) {
       assert.equal(await guest.evaluate("document.querySelectorAll('.pms-logo-mark img').length"), 0)
 
       await guest.cmd('Page.navigate', { url: `${baseUrl}/login` })
-      await guest.waitFor("document.querySelector('.auth-brand-mark svg') && document.querySelector('.auth-logo svg')")
+      await guest.waitFor("document.querySelector('.auth-brand-mark svg') && !document.querySelector('.auth-card .auth-logo')")
 
-      // Test 2: Super Admin uploads PNG Logo #1 (120x120)
-      await admin.cmd('Page.navigate', { url: `${baseUrl}/super-admin/system-settings` })
+      // Test 2: Super Admin opens General Settings & uploads PNG Logo #1 (120x120)
+      await admin.cmd('Page.navigate', { url: `${baseUrl}/super-admin/system-settings?tab=general` })
       await admin.waitFor("document.querySelector('#settings-app-logo-title')")
       await admin.evaluate(`(async () => {
         const c = document.createElement('canvas'); c.width = 120; c.height = 120;
@@ -297,21 +297,23 @@ for (const browserInfo of browsers) {
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       })()`)
-      await admin.waitFor("document.querySelector('.settings-logo-save')")
+      await admin.waitFor("document.querySelector('.settings-logo-badge.is-pending') && document.querySelector('.settings-logo-save')")
       await admin.evaluate("document.querySelector('.settings-logo-save').click()")
       await admin.waitFor("document.querySelector('.settings-logo-badge.is-saved') && document.querySelector('.super-admin-brand-mark img')")
 
-      // Verify Auth pages immediately in Admin session too (before switching user profile)
-      for (const route of ['/', '/request-demo', '/plan-inquiry', '/accept-invitation', '/forgot-password', '/verify-otp', '/reset-password', '/login', '/admin/dashboard', '/pharmacist/dashboard']) {
+      // Verify Super Admin, Public Landing & Auth/Login pages show Logo #1 while Admin & Pharmacist remain UNCHANGED!
+      for (const route of ['/', '/request-demo', '/plan-inquiry', '/accept-invitation', '/forgot-password', '/verify-otp', '/reset-password', '/login', '/super-admin/dashboard', '/admin/dashboard', '/pharmacist/dashboard']) {
         await admin.cmd('Page.navigate', { url: `${baseUrl}${route}` })
         if (route === '/') {
           await admin.waitFor("document.querySelectorAll('.pms-logo-mark img').length === 2")
         } else if (route === '/login') {
-          await admin.waitFor("document.querySelector('.auth-brand-mark img') && document.querySelector('.auth-logo img')")
+          await admin.waitFor("document.querySelector('.auth-brand-mark img') && !document.querySelector('.auth-card .auth-logo')")
         } else if (route === '/forgot-password' || route === '/verify-otp' || route === '/reset-password') {
           await admin.waitFor("document.querySelector('.auth-logo img')")
+        } else if (route === '/super-admin/dashboard') {
+          await admin.waitFor("document.querySelector('.super-admin-brand-mark img')")
         } else if (route === '/admin/dashboard' || route === '/pharmacist/dashboard') {
-          await admin.waitFor("document.querySelector('.branch-admin-brand-mark img')")
+          await admin.waitFor("document.querySelector('.branch-admin-brand-mark svg') && !document.querySelector('.branch-admin-brand-mark img')")
         } else {
           await admin.waitFor("document.querySelector('.pms-logo-mark img')")
         }
@@ -336,8 +338,8 @@ for (const browserInfo of browsers) {
       await guest.cmd('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 
       await guest.cmd('Page.navigate', { url: `${baseUrl}/login` })
-      await guest.waitFor("document.querySelector('.auth-brand-mark img') && document.querySelector('.auth-logo img')")
-      assert.equal(await guest.evaluate("document.querySelector('.auth-logo img').naturalWidth"), 120)
+      await guest.waitFor("document.querySelector('.auth-brand-mark img') && !document.querySelector('.auth-card .auth-logo')")
+      assert.equal(await guest.evaluate("document.querySelector('.auth-brand-mark img').naturalWidth"), 120)
 
       // Test 3 & 4: Super Admin replaces Logo #1 with horizontal Logo #2 (240x80) -> Session 2 picks up replacement even with max-age=300
       await admin.cmd('Page.navigate', { url: `${baseUrl}/super-admin/system-settings` })
@@ -352,13 +354,13 @@ for (const browserInfo of browsers) {
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       })()`)
-      await admin.waitFor("document.querySelector('.settings-logo-save')")
+      await admin.waitFor("document.querySelector('.settings-logo-badge.is-pending') && document.querySelector('.settings-logo-save')")
       await admin.evaluate("document.querySelector('.settings-logo-save').click()")
       await admin.waitFor("document.querySelector('.super-admin-brand-mark img')?.alt.includes('brand-v2-wide.webp')")
 
       // Reload Guest session -> background revalidation detects Logo #2 (240x80) and replaces Logo #1!
       await guest.cmd('Page.reload')
-      await guest.waitFor("document.querySelector('.auth-logo img')?.naturalWidth === 240")
+      await guest.waitFor("document.querySelector('.auth-brand-mark img')?.naturalWidth === 240")
       const wideDims = await guest.evaluate("(() => { const r = document.querySelector('.auth-brand-mark').getBoundingClientRect(); return { w: r.width, h: r.height, nw: document.querySelector('.auth-brand-mark img').naturalWidth, nh: document.querySelector('.auth-brand-mark img').naturalHeight }; })()")
       assert.equal(wideDims.nw, 240)
       assert.equal(wideDims.nh, 80)
@@ -369,8 +371,8 @@ for (const browserInfo of browsers) {
       await admin.waitFor("document.querySelector('.super-admin-brand-mark svg') && !document.querySelector('.super-admin-brand-mark img')")
 
       await guest.cmd('Page.reload')
-      await guest.waitFor("document.querySelector('.auth-brand-mark svg') && document.querySelector('.auth-logo svg')")
-      assert.equal(await guest.evaluate("document.querySelectorAll('.auth-logo img').length"), 0)
+      await guest.waitFor("document.querySelector('.auth-brand-mark svg') && !document.querySelector('.auth-card .auth-logo')")
+      assert.equal(await guest.evaluate("document.querySelectorAll('.auth-brand-mark img, .auth-logo img').length"), 0)
 
       await guest.cmd('Page.navigate', { url: `${baseUrl}/` })
       await guest.waitFor("document.querySelectorAll('.pms-logo-mark svg').length === 2")

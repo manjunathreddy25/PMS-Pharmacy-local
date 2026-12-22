@@ -44,11 +44,12 @@
 }
 [data-pms-theme] .super-admin-topbar-search,[data-pms-theme] .branch-admin-top-search { background:var(--pms-surface)!important; border-color:var(--pms-border)!important; }
 [data-pms-theme] .profile-search { background:var(--pms-surface)!important; border-color:var(--pms-border)!important; color:var(--pms-muted)!important; }
-[data-pms-theme] .branch-admin-header .branch-admin-menu,[data-pms-theme] .profile-topbar button { color:var(--pms-accent-strong)!important; }
+[data-pms-theme] .branch-admin-header .branch-admin-menu,[data-pms-theme] .profile-topbar button:not(.user-profile-chip):not(.pms-theme-trigger):not(.pms-theme-option):not(.pms-theme-done):not(.pms-btn) { color:var(--pms-accent-strong); }
 [data-pms-theme] .branch-admin-top-search input,[data-pms-theme] .profile-search input { color:var(--pms-text)!important; }
 [data-pms-theme] .branch-admin-top-search input::placeholder,[data-pms-theme] .profile-search input::placeholder { color:var(--pms-muted)!important; }
 [data-pms-theme] .super-admin-topbar-notification,[data-pms-theme] .branch-admin-notification { color:var(--pms-accent-strong)!important; }
-[data-pms-theme] .admin-action-button,.pms-card-icon { color:var(--pms-accent)!important; border-color:var(--pms-border)!important; }
+[data-pms-theme] .admin-action-button:not(.danger):not(.edit):not(.assign):not(.view):not(.status) { color:var(--pms-accent-strong); border-color:var(--pms-border); }
+[data-pms-theme] .pms-card-icon { color:var(--pms-accent)!important; border-color:var(--pms-border)!important; }
 [data-pms-theme] .user-profile-chip,[data-pms-theme] .admin-profile { border-color:var(--pms-border)!important; background:linear-gradient(135deg,color-mix(in srgb,var(--pms-accent) 18%,var(--pms-surface)),var(--pms-surface))!important; color:var(--pms-text)!important; }
 [data-pms-theme] .user-profile-chip:hover { border-color:var(--pms-accent)!important; background:color-mix(in srgb,var(--pms-accent) 14%,var(--pms-surface))!important; }
 [data-pms-theme] .user-profile-avatar { background:var(--pms-gradient)!important; color:#fff!important; }
@@ -133,7 +134,7 @@
 [data-pms-theme] .branch-admin-sidebar .branch-admin-nav-link .nav-label { color:#000!important; }
 [data-pms-theme] .super-admin-sidebar .super-admin-nav-link:hover,
 [data-pms-theme] .branch-admin-sidebar .branch-admin-nav-link:hover,
-[data-pms-theme] .pharmacist-sidebar .branch-admin-nav-link:hover { color:#fff!important; background:rgba(255,255,255,.08)!important; }
+[data-pms-theme] .pharmacist-sidebar .branch-admin-nav-link:hover { color:var(--pms-accent-strong)!important; background:color-mix(in srgb,var(--pms-accent) 12%,transparent)!important; }
 [data-pms-theme] .super-admin-sidebar .super-admin-nav-link.is-active,
 [data-pms-theme] .branch-admin-sidebar .branch-admin-nav-link.is-active,
 [data-pms-theme] .pharmacist-sidebar .branch-admin-nav-link.is-active { color:#fff!important; background:var(--pms-gradient)!important; box-shadow:0 10px 22px color-mix(in srgb,var(--pms-accent) 25%,transparent)!important; }
@@ -318,10 +319,32 @@
   background: var(--pms-page-bg) !important;
   color: var(--pms-text) !important;
 }
-[data-pms-color-mode="dark"] .pharmacist-page .pd-dashboard :is(button, input, .pd-quick a):not(.pd-primary):not([aria-pressed="true"]):not(.pd-dispense-action-btn) {
-  background: var(--pms-surface) !important;
-  border-color: var(--pms-border) !important;
-  color: var(--pms-text) !important;
+[data-pms-color-mode="dark"] .pharmacist-page .pd-dashboard :is(button, input, .pd-quick a):not(.pd-primary):not([aria-pressed="true"]):not(.pd-dispense-action-btn):not(.pms-btn-danger):not(.pms-btn-success):not(.pms-btn-warning) {
+  background: var(--pms-surface);
+  border-color: var(--pms-border);
+  color: var(--pms-text);
+}
+[data-pms-color-mode="dark"] .sa-modal-card,
+[data-pms-color-mode="dark"] .pd-dispense-modal {
+  background: var(--pms-surface);
+  border-color: var(--pms-border);
+  color: var(--pms-text);
+}
+[data-pms-color-mode="dark"] .sa-modal-header,
+[data-pms-color-mode="dark"] .sa-modal-footer,
+[data-pms-color-mode="dark"] .pd-dispense-modal-header,
+[data-pms-color-mode="dark"] .pd-dispense-modal-footer {
+  border-color: var(--pms-border);
+  background: color-mix(in srgb, var(--pms-surface) 92%, var(--pms-page-bg));
+}
+[data-pms-color-mode="dark"] .sa-modal-header h2,
+[data-pms-color-mode="dark"] .pd-dispense-modal-header h3 {
+  color: var(--pms-text);
+}
+[data-pms-color-mode="dark"] .sa-modal-close,
+[data-pms-color-mode="dark"] .pd-dispense-modal-close {
+  background: color-mix(in srgb, var(--pms-muted) 18%, var(--pms-surface));
+  color: var(--pms-text);
 }
 [data-pms-color-mode="dark"] .pharmacist-page :is(.pd-heading small, .pd-metric small, .pd-alert-row small, .pd-activity time, .pharm-settings-note) {
   color: var(--pms-muted) !important;

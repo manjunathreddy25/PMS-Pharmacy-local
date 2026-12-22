@@ -2,6 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   notificationApis,
+  getAdminSystemNotifications,
+  markAdminSystemNotificationRead,
+  markAllAdminSystemNotificationsRead,
   getSuperAdminSubscriptionRequest,
   approveSuperAdminSubscriptionRequest,
   rejectSuperAdminSubscriptionRequest,
@@ -10,7 +13,7 @@ import { hasPermission, readAdminPermissions } from '../config/permissions'
 import { useToast } from './ToastProvider'
 import { useLanguage } from '../i18n/language'
 import { NOTIFICATION_AUDIENCES, notificationBody, notificationError, notificationList, notificationPayload, normalizeNotification, recipientRole, subscriptionPaymentDetails, subscriptionMoney } from './notificationModel'
-import { fetchAdminOperationalAlerts, inferBackendNotificationMeta } from './adminNotificationAlerts'
+import { fetchAdminOperationalAlerts, fetchPharmacistExpiryAlerts, inferBackendNotificationMeta } from './adminNotificationAlerts'
 import {
   getLocalInquiries,
   getLocalInquiryNotifications,
@@ -159,6 +162,7 @@ export default function NotificationCenter({ role }) {
 
   const adminPerms = useMemo(() => (role === 'pharmacyAdmin' ? readAdminPermissions() : {}), [role])
   const canViewStock = role === 'pharmacyAdmin' && hasPermission(adminPerms, 'Stock', 'view')
+  const canViewExpiryAlerts = role === 'pharmacyAdmin' && (hasPermission(adminPerms, 'Expiry Alerts', 'view') || canViewStock)
   const canViewPO = role === 'pharmacyAdmin' && hasPermission(adminPerms, 'Purchase Orders', 'view')
   const canViewTransfer = role === 'pharmacyAdmin' && hasPermission(adminPerms, 'Stock Transfers', 'view')
 
@@ -174,8 +178,8 @@ export default function NotificationCenter({ role }) {
     if (!api) return
     const controller = new AbortController()
     let current = true
-    const isOperationalOnlyTab = role === 'pharmacyAdmin' && ['stock', 'expiry', 'purchase-orders', 'stock-transfers'].includes(tab)
-    const shouldFetchOperational = role === 'pharmacyAdmin' && (tab === 'all' || isOperationalOnlyTab)
+    const isOperationalOnlyTab = (role === 'pharmacyAdmin' && ['stock', 'expiry', 'purchase-orders', 'stock-transfers'].includes(tab)) || (role === 'pharmacist' && tab === 'expiry')
+    const shouldFetchOperational = (role === 'pharmacyAdmin' && (tab === 'all' || isOperationalOnlyTab)) || (role === 'pharmacist' && (tab === 'all' || tab === 'expiry'))
     const hasExistingData = (isOperationalOnlyTab ? operationalRef.current.length > 0 : itemsRef.current.length > 0) && page === 1
 
     async function load() {
@@ -189,14 +193,23 @@ export default function NotificationCenter({ role }) {
               { folder: tab === 'sent' ? 'sent' : 'inbox', ...(tab === 'read' || tab === 'unread' ? { status: tab } : {}), page, pageSize: PAGE_SIZE },
               { signal: controller.signal }
             )
+        const adminSystemPromise = (role === 'pharmacyAdmin' && tab !== 'sent' && !isOperationalOnlyTab)
+          ? getAdminSystemNotifications(
+              { page, pageSize: PAGE_SIZE, ...(tab === 'unread' ? { isRead: false } : tab === 'read' ? { isRead: true } : {}) },
+              { signal: controller.signal }
+            ).catch(() => null)
+          : Promise.resolve(null)
         const operationalPromise = shouldFetchOperational
-          ? fetchAdminOperationalAlerts({ scope: tab, signal: controller.signal }).catch((opErr) => {
+          ? (role === 'pharmacist'
+              ? fetchPharmacistExpiryAlerts({ signal: controller.signal })
+              : fetchAdminOperationalAlerts({ scope: tab, signal: controller.signal })
+            ).catch((opErr) => {
               if (opErr?.name === 'AbortError' || opErr?.name === 'CanceledError') throw opErr
               return []
             })
           : Promise.resolve(null)
 
-        const [response, opAlerts] = await Promise.all([backendPromise, operationalPromise])
+        const [response, sysResponse, opAlerts] = await Promise.all([backendPromise, adminSystemPromise, operationalPromise])
         if (!current || controller.signal.aborted) return
 
         if (opAlerts !== null) {
@@ -208,10 +221,35 @@ export default function NotificationCenter({ role }) {
           const total = body.total ?? body.Total ?? body.totalCount ?? body.TotalCount ?? body.pagination?.total ?? body.count ?? body.Count
           let incoming = notificationList(response).map((rawItem) => {
             const base = normalizeNotification(rawItem, tab === 'sent' ? 'sent' : 'inbox')
-            return role === 'pharmacyAdmin'
-              ? { ...base, ...inferBackendNotificationMeta(base, rawItem) }
+            return (role === 'pharmacyAdmin' || role === 'pharmacist')
+              ? { ...base, ...inferBackendNotificationMeta(base, rawItem), serverId: base.id }
               : base
           })
+
+          if (sysResponse) {
+            const sysRows = notificationList(sysResponse)
+              .filter((row) => row && (row.title || row.Title || row.message || row.Message))
+              .map((rawItem) => {
+                const base = normalizeNotification(rawItem, 'inbox')
+                return {
+                  ...base,
+                  ...inferBackendNotificationMeta(base, rawItem),
+                  id: `sys-${base.id}`,
+                  serverId: base.id,
+                  notificationSource: 'admin-system',
+                }
+              })
+            if (sysRows.length > 0) {
+              const seenSys = new Set(incoming.map((x) => `${x.title}|${x.message}|${x.createdAt}`))
+              for (const sysItem of sysRows) {
+                const sig = `${sysItem.title}|${sysItem.message}|${sysItem.createdAt}`
+                if (!seenSys.has(sig)) {
+                  seenSys.add(sig)
+                  incoming.push(sysItem)
+                }
+              }
+            }
+          }
 
           if (role === 'superAdmin' && tab !== 'sent') {
             const localInquiries = getLocalInquiryNotifications(tab)
@@ -316,11 +354,16 @@ export default function NotificationCenter({ role }) {
       setRevision((value) => value + 1)
     }
     const timer = window.setInterval(syncVisible, 45000)
+    const handleInventorySync = () => setRevision((value) => value + 1)
     window.addEventListener('focus', syncVisible)
+    window.addEventListener('pms:medicines-updated', handleInventorySync)
+    window.addEventListener('pms:stock-updated', handleInventorySync)
     document.addEventListener('visibilitychange', syncVisible)
     return () => {
       window.clearInterval(timer)
       window.removeEventListener('focus', syncVisible)
+      window.removeEventListener('pms:medicines-updated', handleInventorySync)
+      window.removeEventListener('pms:stock-updated', handleInventorySync)
       document.removeEventListener('visibilitychange', syncVisible)
     }
   }, [modalOpen])
@@ -354,8 +397,22 @@ export default function NotificationCenter({ role }) {
           deleteInquiryNotification(id)
         }
       }
+      const targetItem = items.find((entry) => entry.id === id)
       try {
-        await (action === 'all' ? api.markAllRead() : action === 'read' ? api.markRead(id) : api.remove(id))
+        if (action === 'all') {
+          await api.markAllRead()
+          if (role === 'pharmacyAdmin') {
+            await markAllAdminSystemNotificationsRead().catch(() => null)
+          }
+        } else if (action === 'read') {
+          if (targetItem?.notificationSource === 'admin-system' && targetItem?.serverId) {
+            await markAdminSystemNotificationRead(targetItem.serverId)
+          } else {
+            await api.markRead(targetItem?.serverId || id)
+          }
+        } else {
+          await api.remove(targetItem?.serverId || id)
+        }
       } catch (apiErr) {
         if (!String(id).startsWith('inq-noti-') && action !== 'all') {
           throw apiErr
@@ -566,11 +623,13 @@ export default function NotificationCenter({ role }) {
         ['stock-transfers', 'Stock Transfers'],
         ['sent', 'Sent'],
       ]
-    : [['all', 'All'], ['unread', 'Unread'], ['read', 'Read'], ...(canSend ? [['sent', 'Sent']] : [])]
+    : role === 'pharmacist'
+      ? [['all', 'All'], ['unread', 'Unread'], ['read', 'Read'], ['expiry', 'Expiry Alerts']]
+      : [['all', 'All'], ['unread', 'Unread'], ['read', 'Read'], ...(canSend ? [['sent', 'Sent']] : [])]
   const unread = counts.unread ?? items.filter((item) => item.status === 'unread').length
 
   const displayedItems = useMemo(() => {
-    if (role !== 'pharmacyAdmin') return items
+    if (role !== 'pharmacyAdmin' && role !== 'pharmacist') return items
     if (tab === 'unread' || tab === 'read' || tab === 'sent') return items
     if (tab === 'all') {
       const merged = [...items, ...operationalAlerts]
@@ -594,7 +653,7 @@ export default function NotificationCenter({ role }) {
   }, [role, tab, items, operationalAlerts])
 
   const tabCounts = useMemo(() => {
-    if (role !== 'pharmacyAdmin') return counts
+    if (role !== 'pharmacyAdmin' && role !== 'pharmacist') return counts
     return {
       ...counts,
       stock: operationalAlerts.filter((a) => a.category === 'stock').length || undefined,
@@ -603,6 +662,28 @@ export default function NotificationCenter({ role }) {
       'stock-transfers': operationalAlerts.filter((a) => a.category === 'stock-transfers').length || undefined,
     }
   }, [role, counts, operationalAlerts])
+
+  function navigateToExpiryDetails(item) {
+    if (item.status === 'unread' && item.id && !item.isOperationalAlert) {
+      changeNotification('read', item.id)
+    }
+    if (role === 'pharmacist') {
+      const targetStatus = item.expiryViewTarget === 'expired'
+        ? 'expiry:expired'
+        : item.expiryViewTarget === 'expiring-today'
+          ? 'expiry:expiring-today'
+          : 'expiry:expiring-soon'
+      const params = new URLSearchParams({ status: targetStatus })
+      if (item.batchNumber || item.medicineName) params.set('search', item.batchNumber || item.medicineName)
+      navigate(`/pharmacist/medicines?${params.toString()}`)
+      return
+    }
+    const params = new URLSearchParams({ status: item.expiryViewTarget || (item.severity === 'critical' ? 'expired' : 'expiring-soon') })
+    if (item.medicineName) params.set('medicine', item.medicineName)
+    if (item.batchNumber) params.set('batch', item.batchNumber)
+    if (item.branchName) params.set('branch', item.branchName)
+    navigate(`/admin/expiry-alerts?${params.toString()}`)
+  }
 
   function navigateToRecord(item) {
     if (item.category === 'purchase-orders' && canViewPO) {
@@ -630,7 +711,7 @@ export default function NotificationCenter({ role }) {
         {displayedItems.map((item, index) => {
           const severity = item.severity || 'normal'
           const severityLabel = severity === 'critical' ? 'Critical' : severity === 'high' ? 'High' : 'Normal'
-          const metaPairs = role === 'pharmacyAdmin' ? [
+          const metaPairs = (role === 'pharmacyAdmin' || (role === 'pharmacist' && item.category === 'expiry')) ? [
             item.medicineName ? ['Medicine', item.medicineName] : null,
             item.medicineCode ? ['Code', item.medicineCode] : null,
             item.batchNumber ? ['Batch', item.batchNumber] : null,
@@ -650,8 +731,11 @@ export default function NotificationCenter({ role }) {
             <div className="notification-center-copy">
               <div className="notification-center-title-line">
                 <h2 translate="no">{item.isPlanInquiry && <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '99px', background: '#ccfbf1', color: '#0f766e', fontSize: '10px', fontWeight: 800, marginRight: '8px' }}>Plan Inquiry</span>}{item.title}</h2>
-                {role === 'pharmacyAdmin' && (item.isOperationalAlert || (item.category && item.category !== 'system')) ? (
+                {(role === 'pharmacyAdmin' || role === 'pharmacist') && (item.isOperationalAlert || (item.category && item.category !== 'system')) ? (
                   <span className={`notification-severity-badge is-${severity}`}>{severityLabel}</span>
+                ) : null}
+                {item.notificationType ? (
+                  <span className="notification-center-status is-live" style={{ marginLeft: '6px' }}>{item.notificationType}</span>
                 ) : null}
               </div>
               <p translate="no">{item.message}</p>
@@ -676,6 +760,9 @@ export default function NotificationCenter({ role }) {
                 <time dateTime={item.createdAt || undefined}>{dateLabel(item.createdAt)}</time>
               </div>
               <div className="notification-center-row-actions">
+                {item.category === 'expiry' && (role === 'pharmacist' || canViewExpiryAlerts) ? (
+                  <button type="button" onClick={() => navigateToExpiryDetails(item)}>View Details</button>
+                ) : null}
                 {role === 'pharmacyAdmin' && (item.category === 'stock' || item.category === 'expiry') && canViewStock ? (
                   <button type="button" onClick={() => navigateToRecord(item)}>View Stock</button>
                 ) : null}

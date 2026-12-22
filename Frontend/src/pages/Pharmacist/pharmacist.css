@@ -199,27 +199,30 @@
 
 /* Generic Action Buttons */
 .pharmacist-btn {
-  height: 46px;
-  padding: 0 24px;
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  display: flex;
+  min-height: var(--btn-height-md, 38px);
+  padding: 0 18px;
+  border-radius: var(--btn-radius-md, 9px);
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 7px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: var(--btn-transition, all 0.16s ease);
   border: 1px solid transparent;
+  white-space: nowrap;
 }
 
 .pharmacist-btn-primary {
-  background: linear-gradient(90deg, #3b82f6 0%, #4f46e5 100%);
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
+  border-color: var(--pms-accent, #0bb5aa);
   color: #ffffff;
-  box-shadow: 0 4px 10px rgba(59, 130, 246, 0.15);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 22%, transparent);
 }
 
-.pharmacist-btn-primary:hover {
-  opacity: 0.95;
+.pharmacist-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
   transform: translateY(-1px);
 }
 
@@ -289,32 +292,35 @@
 }
 
 .pharmacist-action-btn {
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  color: #334155;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-  font-weight: 600;
-  display: flex;
+  background: var(--pms-surface, #ffffff);
+  border: 1px solid var(--pms-border, #cbd5e1);
+  color: var(--pms-text, #334155);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  font-weight: var(--btn-font-weight, 600);
+  font-size: var(--btn-font-size-md, 13px);
+  display: inline-flex;
   align-items: center;
-  padding: 0 18px;
-  height: 42px;
-  border-radius: 8px;
-  transition: all 0.2s ease;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 16px;
+  min-height: var(--btn-height-md, 38px);
+  border-radius: var(--btn-radius-md, 9px);
+  transition: var(--btn-transition, all 0.16s ease);
 }
 
-.pharmacist-action-btn:hover {
-  background: #f8fafc;
-  border-color: #94a3b8;
-  color: #0f172a;
+.pharmacist-action-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
   transform: translateY(-1px);
 }
 
-.pharmacist-action-btn:active {
+.pharmacist-action-btn:active:not(:disabled) {
   transform: translateY(0);
 }
 
 .pharmacist-action-btn:disabled {
-  opacity: 0.6;
+  opacity: var(--btn-disabled-opacity, 0.55);
   cursor: not-allowed;
   transform: none;
 }

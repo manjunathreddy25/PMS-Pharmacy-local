@@ -224,32 +224,13 @@ export async function resendSubscriptionInvitation(id, payload = {}, options = {
   return await resendSuperAdminSubscriptionInvitation(id, payload, options)
 }
 
-// Local Storage & Notification Center helpers
+// Local Storage & Notification Center helpers (disabled: backend DB is the single source of truth)
 export function getLocalInquiries() {
-  try {
-    const raw = localStorage.getItem(INQUIRIES_STORAGE_KEY)
-    return raw ? JSON.parse(raw) : []
-  } catch {
-    return []
-  }
+  return []
 }
 
-export function getLocalInquiryNotifications(filterStatus = 'all') {
-  try {
-    const raw = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY)
-    const list = raw ? JSON.parse(raw) : []
-    if (!Array.isArray(list)) return []
-
-    if (filterStatus === 'unread') {
-      return list.filter((n) => n.status === 'unread' || !n.isRead)
-    }
-    if (filterStatus === 'read') {
-      return list.filter((n) => n.status === 'read' || n.isRead)
-    }
-    return list
-  } catch {
-    return []
-  }
+export function getLocalInquiryNotifications() {
+  return []
 }
 
 export function markInquiryNotificationRead(notificationId) {

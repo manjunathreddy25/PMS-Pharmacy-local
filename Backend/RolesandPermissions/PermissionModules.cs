@@ -18,8 +18,10 @@ public static class PermissionModules
     public static readonly string[] All =
     {
         "Dashboard",
+        "Pharmacies",
         "Branches",
         "Users",
+        "Roles & Permissions",
         "Medicines",
         "Stock",
         "Suppliers",
@@ -32,8 +34,8 @@ public static class PermissionModules
         "Returns",
         "Expiry Alerts",
         "Reports",
-        "Settings",
-        "Notifications"
+        "Notifications",
+        "Settings"
     };
 
 
@@ -52,22 +54,23 @@ public static class PermissionModules
     public static readonly string[] PharmacyAdmin =
     {
         "Dashboard",
+        "Pharmacies",
         "Branches",
         "Users",
+        "Roles & Permissions",
         "Medicines",
         "Stock",
         "Suppliers",
         "Purchase Orders",
         "Stock Transfers",
         "Prescriptions",
-        "Pending",
         "Dispensing",
         "Bills",
         "Returns",
         "Expiry Alerts",
         "Reports",
-        "Settings",
-        "Notifications"
+        "Notifications",
+        "Settings"
     };
 
 

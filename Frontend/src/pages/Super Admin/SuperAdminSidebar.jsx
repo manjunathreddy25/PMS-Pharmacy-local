@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { superAdminNavigation } from '../../components/superAdminNavigation'
 import { useNotificationCount } from '../../services/notificationManager'
 import PmsBrandLogo from '../../components/PmsBrandLogo'
+import { useBranding } from '../../components/useBranding'
 import './SuperAdminSidebar.css'
 
 const SuperAdminSidebarUnreadBadge = memo(function SuperAdminSidebarUnreadBadge() {
@@ -27,15 +28,17 @@ function getStoredAppName() {
 function SuperAdminSidebar({ activeLabel = '' }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const [appName, setAppName] = useState(getStoredAppName)
+  const branding = useBranding()
+  const [localAppName, setLocalAppName] = useState(getStoredAppName)
+  const appName = branding?.appName || localAppName
 
   useEffect(() => {
     function handleSettings(e) {
       const updated = e.detail?.appName !== undefined ? e.detail.appName : (typeof e.detail === 'string' ? e.detail : '')
       if (typeof updated === 'string' && updated.trim()) {
-        setAppName(updated.trim())
+        setLocalAppName(updated.trim())
       } else {
-        setAppName(getStoredAppName())
+        setLocalAppName(getStoredAppName())
       }
     }
     window.addEventListener('pms:settings-updated', handleSettings)
@@ -49,11 +52,12 @@ function SuperAdminSidebar({ activeLabel = '' }) {
   return (
     <aside className="super-admin-sidebar" aria-label="Super admin navigation">
       <div className="super-admin-brand">
-        <PmsBrandLogo className="super-admin-brand-mark" alt={`${appName || 'PMS'} logo`} />
-        <div className="super-admin-brand-copy">
-          <strong>{appName || 'PMS'}</strong>
-          <small>Super Admin Console</small>
-        </div>
+        <PmsBrandLogo
+          className="super-admin-brand-mark"
+          alt={`${appName || 'PMS'} logo`}
+          expandedMaxWidth={190}
+          expandedMaxHeight={48}
+        />
       </div>
 
       <nav className="super-admin-nav">

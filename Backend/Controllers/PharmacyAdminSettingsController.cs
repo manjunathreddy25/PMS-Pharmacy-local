@@ -2,6 +2,7 @@ using AuthDemo.Data;
 using AuthDemo.DTOs;
 using AuthDemo.Models;
 using AuthDemo.Helpers;
+using AuthDemo.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -16,15 +17,21 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
     private readonly IWebHostEnvironment _environment;
+    private readonly IPharmacyRealtimeNotifier? _realtime;
+    private readonly ILogger<PharmacyAdminSettingsController>? _logger;
 
     public PharmacyAdminSettingsController(
         AppDbContext db,
         PharmacyPermissionChecker permissionChecker,
-        IWebHostEnvironment environment)
+        IWebHostEnvironment environment,
+        IPharmacyRealtimeNotifier? realtime = null,
+        ILogger<PharmacyAdminSettingsController>? logger = null)
     {
         _db = db;
         _permissionChecker = permissionChecker;
         _environment = environment;
+        _realtime = realtime;
+        _logger = logger;
     }
 
     private async Task<IActionResult?> CheckSettingsPermission(string action, string module = "Settings")
@@ -148,6 +155,8 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
                 OrderTransferWarningsEnabled = setting?.OrderTransferWarningsEnabled ?? true,
                 PharmacyId = pharmacy.Id,
                 OperationMode = "Standalone",
+                RowVersion = setting?.RowVersion?.ToString("O"),
+                LastUpdatedAt = setting?.UpdatedAt,
                 billTemplate = DescribeBillTemplate(setting)
                 // Only standalone pharmacy settings are returned.
             }
@@ -187,9 +196,23 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
             {
                 PharmacyId = PharmacyId,
                 BranchId = BranchId,
-
             };
             _db.PharmacyBranchSettings.Add(setting);
+        }
+        else if (!string.IsNullOrWhiteSpace(dto.RowVersion))
+        {
+            var currentVersion = setting.RowVersion?.ToString("O");
+            if (!string.Equals(dto.RowVersion.Trim(), currentVersion, StringComparison.Ordinal))
+            {
+                _logger?.LogWarning(
+                    "Settings concurrency conflict UserId={UserId} PharmacyId={PharmacyId} BranchId={BranchId} RequestId={RequestId} FailedAt={FailedAt}",
+                    UserId, PharmacyId, BranchId, HttpContext.TraceIdentifier, DateTime.UtcNow);
+                return Conflict(new
+                {
+                    code = "SETTINGS_CONCURRENCY_CONFLICT",
+                    message = "System settings were modified by another request. Reload the latest settings and try again."
+                });
+            }
         }
 
         // Pharmacy settings are managed by the assigned Pharmacy Admin.
@@ -202,7 +225,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
                 return BadRequest(new { Success = false, Message = "PharmacyName is required in standalone mode." });
 
             pharmacy.Name = dto.PharmacyName.Trim();
-            pharmacy.UpdatedAt = DateTime.UtcNow;
+            pharmacy.UpdatedAt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
             setting.PharmacyName = pharmacy.Name;
         }
         setting.LicenseNumber = dto.LicenseNumber?.Trim();
@@ -234,14 +257,191 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
         setting.UpdatedAt = DateTime.UtcNow;
         setting.UpdatedByUserId = UserId;
 
-        await _db.SaveChangesAsync(ct);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger?.LogWarning(ex,
+                "Settings concurrency exception UserId={UserId} PharmacyId={PharmacyId} BranchId={BranchId} RequestId={RequestId} FailedAt={FailedAt}",
+                UserId, PharmacyId, BranchId, HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
+
+        if (_realtime != null)
+            try { await _realtime.PublishBrandingUpdatedAsync(PharmacyId, "pharmacy", pharmacy.Name, ct); } catch { }
 
         return Ok(new
         {
             Success = true,
             Message = "Pharmacy settings saved successfully.",
+            RowVersion = setting.RowVersion?.ToString("O"),
+            LastUpdatedAt = setting.UpdatedAt,
             billTemplate = DescribeBillTemplate(setting)
         });
+    }
+
+    [HttpGet("/api/pharmacy/branding")]
+    [Authorize(Roles = "PharmacyAdmin,Pharmacist")]
+    public async Task<IActionResult> GetPharmacyBranding(CancellationToken ct)
+    {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        Response.Headers["Pragma"] = "no-cache";
+        Response.Headers["Expires"] = "0";
+
+        var pharmacy = await _db.Pharmacies.AsNoTracking()
+            .Where(x => x.Id == PharmacyId && !x.IsDeleted)
+            .Select(x => new
+            {
+                x.Id,
+                x.Name,
+                HasLogo = x.LogoData != null && x.LogoData.Length > 0,
+                x.LogoUpdatedAt,
+                x.UpdatedAt
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (pharmacy == null)
+            return NotFound(new { Success = false, Message = "Pharmacy not found." });
+
+        var versionTicks = pharmacy.LogoUpdatedAt?.Ticks ?? pharmacy.UpdatedAt.Ticks;
+        return Ok(new
+        {
+            Success = true,
+            PharmacyId = pharmacy.Id,
+            PharmacyName = pharmacy.Name,
+            HasLogo = pharmacy.HasLogo,
+            LogoUrl = pharmacy.HasLogo ? $"/api/pharmacy/branding/logo?v={versionTicks}" : null,
+            UpdatedAt = pharmacy.LogoUpdatedAt ?? pharmacy.UpdatedAt
+        });
+    }
+
+    [HttpGet("/api/pharmacy/branding/logo")]
+    [Authorize(Roles = "PharmacyAdmin,Pharmacist")]
+    public async Task<IActionResult> GetPharmacyBrandingLogo(CancellationToken ct)
+    {
+        var logo = await _db.Pharmacies.AsNoTracking()
+            .Where(x => x.Id == PharmacyId && !x.IsDeleted)
+            .Select(x => new { x.LogoData, x.LogoContentType })
+            .FirstOrDefaultAsync(ct);
+
+        if (logo?.LogoData == null || logo.LogoData.Length == 0 || string.IsNullOrWhiteSpace(logo.LogoContentType))
+            return NotFound();
+
+        Response.Headers["Cache-Control"] = "no-store, private";
+        Response.Headers["Pragma"] = "no-cache";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return File(logo.LogoData, logo.LogoContentType);
+    }
+
+    [HttpPost("logo")]
+    [RequestSizeLimit(2 * 1024 * 1024)]
+    public async Task<IActionResult> UploadPharmacyLogo(IFormFile file, CancellationToken ct)
+    {
+        var permissionError = await CheckSettingsPermission("Edit");
+        if (permissionError != null) return permissionError;
+
+        if (file == null || file.Length == 0)
+            return BadRequest(new { Success = false, Message = "Please select a logo image to upload." });
+
+        const long maxLogoBytes = 2 * 1024 * 1024;
+        if (file.Length > maxLogoBytes)
+            return BadRequest(new { Success = false, Message = "Logo file must be 2 MB or smaller." });
+
+        using var ms = new MemoryStream((int)file.Length);
+        await file.CopyToAsync(ms, ct);
+        var bytes = ms.ToArray();
+
+        var detectedMime = DetectPharmacyLogoMime(bytes);
+        if (detectedMime is null)
+            return BadRequest(new { Success = false, Message = "Unsupported or invalid image file. Supported formats: PNG, JPG, JPEG, WEBP, SVG." });
+
+        var pharmacy = await _db.Pharmacies.FirstOrDefaultAsync(x => x.Id == PharmacyId && !x.IsDeleted, ct);
+        if (pharmacy == null)
+            return NotFound(new { Success = false, Message = "Pharmacy not found." });
+
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
+        var safeFileName = Path.GetFileName(file.FileName ?? "pharmacy-logo");
+        if (safeFileName.Length > 255) safeFileName = safeFileName[..255];
+
+        pharmacy.LogoData = bytes;
+        pharmacy.LogoContentType = detectedMime;
+        pharmacy.LogoFileName = safeFileName;
+        pharmacy.LogoUpdatedAt = now;
+        pharmacy.UpdatedAt = now;
+
+        await _db.SaveChangesAsync(ct);
+
+        if (_realtime != null)
+            try { await _realtime.PublishBrandingUpdatedAsync(PharmacyId, "pharmacy", pharmacy.Name, ct); } catch { }
+
+        return Ok(new
+        {
+            Success = true,
+            Message = "Pharmacy logo saved successfully.",
+            FileName = pharmacy.LogoFileName,
+            MimeType = pharmacy.LogoContentType,
+            Size = bytes.Length,
+            UpdatedAt = now,
+            LogoUrl = $"/api/pharmacy/branding/logo?v={now.Ticks}"
+        });
+    }
+
+    [HttpDelete("logo")]
+    public async Task<IActionResult> RemovePharmacyLogo(CancellationToken ct)
+    {
+        var permissionError = await CheckSettingsPermission("Edit");
+        if (permissionError != null) return permissionError;
+
+        var pharmacy = await _db.Pharmacies.FirstOrDefaultAsync(x => x.Id == PharmacyId && !x.IsDeleted, ct);
+        if (pharmacy != null && (pharmacy.LogoData != null || pharmacy.LogoFileName != null))
+        {
+            pharmacy.LogoData = null;
+            pharmacy.LogoContentType = null;
+            pharmacy.LogoFileName = null;
+            pharmacy.LogoUpdatedAt = null;
+            pharmacy.UpdatedAt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
+            await _db.SaveChangesAsync(ct);
+
+            if (_realtime != null)
+                try { await _realtime.PublishBrandingUpdatedAsync(PharmacyId, "pharmacy", pharmacy.Name, ct); } catch { }
+        }
+
+        return Ok(new { Success = true, Message = "Pharmacy logo removed." });
+    }
+
+    private static string? DetectPharmacyLogoMime(byte[] bytes)
+    {
+        if (bytes.Length >= 8 &&
+            bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
+            bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A)
+            return "image/png";
+
+        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            return "image/jpeg";
+
+        if (bytes.Length >= 12 &&
+            bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
+            bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50)
+            return "image/webp";
+
+        var text = System.Text.Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 2048)).TrimStart();
+        if (text.StartsWith("<svg", StringComparison.OrdinalIgnoreCase) ||
+            (text.StartsWith("<?xml", StringComparison.OrdinalIgnoreCase) && text.Contains("<svg", StringComparison.OrdinalIgnoreCase)))
+        {
+            var full = System.Text.Encoding.UTF8.GetString(bytes);
+            if (!full.Contains("<script", StringComparison.OrdinalIgnoreCase) &&
+                !full.Contains("onload=", StringComparison.OrdinalIgnoreCase) &&
+                !full.Contains("onerror=", StringComparison.OrdinalIgnoreCase))
+                return "image/svg+xml";
+        }
+
+        return null;
     }
 
     [HttpPost("bill-template/logo")]

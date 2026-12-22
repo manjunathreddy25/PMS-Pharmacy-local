@@ -37,7 +37,7 @@
 .rx-patient-grid .rx-field > span { min-height: 20px; line-height: 1.5; }
 .rx-patient-grid :is(input, select) { height: 44px; }
 .rx-patient-grid textarea { min-height: 76px; }
-.rx-workspace input:not([hidden]), .rx-workspace select, .rx-workspace textarea { width: 100%; min-height: 40px; padding: 10px 12px; border: 1px solid var(--rx-border); border-radius: 8px; background: var(--pms-surface, white); color: var(--pms-text, #492331); font: inherit; font-size: 13px; }
+.rx-workspace input:not([hidden]):not([type="checkbox"]), .rx-workspace select, .rx-workspace textarea { width: 100%; min-height: 40px; padding: 10px 12px; border: 1px solid var(--rx-border); border-radius: 8px; background: var(--pms-surface, white); color: var(--pms-text, #492331); font: inherit; font-size: 13px; }
 .rx-workspace textarea { resize: vertical; }
 .rx-workspace input:disabled, .rx-workspace select:disabled, .rx-workspace textarea:disabled { color: var(--pms-text, #492331); opacity: .8; }
 .rx-photo-card { display: flex; flex-direction: column; }
@@ -59,9 +59,11 @@
 .rx-workspace table { width: 100%; min-width: 1080px; border-collapse: collapse; font-size: 13px; }
 .rx-workspace th { text-align: left; white-space: nowrap; font-size: 12px; background: color-mix(in srgb, var(--rx-accent) 8%, var(--pms-surface, white)); padding: 12px 9px; }
 .rx-workspace td { padding: 10px 7px; border-top: 1px solid var(--rx-border); }
-.rx-workspace td:first-child { min-width: 220px; }
-.rx-workspace td:nth-child(2) { min-width: 140px; }
-.rx-workspace td:nth-child(n+3):nth-child(-n+8) { width: 85px; min-width: 80px; }
+.rx-workspace td:first-child { min-width: 200px; }
+.rx-workspace td:nth-child(2) { min-width: 115px; }
+.rx-workspace td:nth-child(n+3):nth-child(-n+8) { width: 82px; min-width: 78px; }
+.rx-workspace td:nth-child(n+3):nth-child(-n+8) input { padding: 8px 9px; }
+.rx-workspace td:last-child { width: 58px; text-align: center; vertical-align: middle; }
 .rx-workspace .rx-line-amount { font-weight: 700; white-space: nowrap; }
 
 /* Autocomplete styles for Medicine Name and Strength */
@@ -340,6 +342,106 @@
 }
 
 
-.rx-gst-toggle { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
-.rx-gst-toggle input { width: auto; accent-color: var(--pms-accent, #08a99f); }
-.rx-gst-amount { display: block; text-align: right; font-variant-numeric: tabular-nums; }
+.rx-workspace .rx-line-amount {
+  min-width: 155px;
+  width: 165px;
+  white-space: normal;
+  text-align: right;
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+.rx-amount-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.rx-gst-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+  color: var(--pms-text, #492331);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.rx-gst-toggle input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--rx-border, #e5b8c5);
+  border-radius: 5px;
+  background-color: var(--pms-surface, #ffffff);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 12px 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.rx-gst-toggle input[type="checkbox"]:hover:not(:disabled) {
+  border-color: var(--rx-accent, #ad294b);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rx-accent, #ad294b) 14%, transparent);
+}
+.rx-gst-toggle input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--rx-accent, #ad294b);
+  outline-offset: 2px;
+}
+.rx-gst-toggle input[type="checkbox"]:checked {
+  background-color: var(--rx-accent, #ad294b);
+  border-color: var(--rx-accent, #ad294b);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.5 8.2 6.5 11.2 12.5 5' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.rx-gst-toggle input[type="checkbox"]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.rx-workspace .rx-line-amount input.rx-gst-rate-input {
+  width: 64px;
+  min-width: 64px;
+  height: 32px;
+  min-height: 32px;
+  padding: 4px 8px;
+  margin: 0;
+  text-align: right;
+  font-size: 12px;
+  border-radius: 7px;
+  flex: 0 0 auto;
+}
+.rx-workspace .rx-line-amount input.rx-gst-rate-input:disabled {
+  background: color-mix(in srgb, var(--rx-accent, #ad294b) 4%, var(--pms-surface, #ffffff));
+  opacity: 0.6;
+}
+.rx-amount-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.rx-gst-amount {
+  display: block;
+  margin: 0;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.rx-line-total {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--pms-text, #492331);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}

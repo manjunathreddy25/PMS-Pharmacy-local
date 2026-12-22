@@ -90,7 +90,24 @@ export default function Notifications() {
     <main className="super-admin-main">
       <SuperAdminTopbar onMenu={() => setSidebarOpen((value) => !value)} />
       <section className="subscription-payment-records" aria-labelledby="subscription-records-title">
-        <header><div><h2 id="subscription-records-title">Subscription purchases &amp; payment records</h2><p>Server records are shown here even when a purchase notification has not been delivered. These records do not add to the unread notification count.</p></div><button type="button" disabled={loading} onClick={() => setRevision((value) => value + 1)}>Refresh purchases</button></header>
+        <header>
+          <div>
+            <h2 id="subscription-records-title">Subscription purchases &amp; payment records</h2>
+            <p>Server records are shown here even when a purchase notification has not been delivered. These records do not add to the unread notification count.</p>
+          </div>
+          <button
+            type="button"
+            className="subscription-refresh-btn"
+            disabled={loading}
+            onClick={() => setRevision((value) => value + 1)}
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={loading ? 'is-spinning' : undefined}>
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+            <span>{loading ? 'Refreshing...' : 'Refresh purchases'}</span>
+          </button>
+        </header>
         {error && <p role="alert">{error}</p>}
         <div className="subscription-payment-table"><table><thead><tr><th>Pharmacy</th><th>Plan</th><th>Billing cycle</th><th>Quoted amount</th><th>Subscription status</th><th>Paid at</th><th>Details</th></tr></thead><tbody>
           {records.map((record) => <tr key={record.id}><td translate="no">{record.pharmacyName || 'Not supplied'}</td><td translate="no">{record.planName || 'Not supplied'}</td><td>{record.billingFrequency || 'Not supplied'}</td><td>{subscriptionMoney(record.quotedAmount, record.currency)}</td><td>{record.status || 'Unknown'}</td><td>{dateLabel(record.paidAt)}</td><td><button type="button" aria-expanded={selectedId === String(record.id)} onClick={() => setSelectedId((current) => current === String(record.id) ? '' : String(record.id))}>View payment details</button></td></tr>)}

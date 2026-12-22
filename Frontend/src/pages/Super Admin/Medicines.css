@@ -186,53 +186,48 @@
 }
 
 .medicines-table .row-actions {
-  gap: 3px;
+  gap: 6px;
   justify-content: center;
 }
 
 .medicines-table .row-action-button {
-  width: 25px;
-  height: 27px;
-  flex: 0 0 25px;
+  width: var(--btn-icon-btn-size, 32px);
+  height: var(--btn-icon-btn-size, 32px);
+  flex: 0 0 var(--btn-icon-btn-size, 32px);
   padding: 0;
   border-width: 1px;
   border-style: solid;
-  border-radius: 8px;
+  border-radius: var(--btn-radius-sm, 8px);
 }
 
 .medicines-table .row-action-button svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   stroke-width: 2;
-  filter: brightness(1.2) saturate(1.2);
 }
 
 .medicines-table .row-action-button.view {
-  border-color: #7dd3fc;
-  background: #e0f4ff;
-  color: #009fe3;
-  box-shadow: 0 2px 6px rgba(14, 165, 233, 0.16);
+  border-color: var(--btn-info-border, #bae6fd);
+  background: var(--btn-info-soft, #e0f2fe);
+  color: var(--btn-info-text, #0369a1);
 }
 
 .medicines-table .row-action-button.edit {
-  border-color: #d8b4fe;
-  background: #f5edff;
-  color: #8b5cf6;
-  box-shadow: 0 2px 6px rgba(139, 92, 246, 0.14);
+  border-color: var(--btn-success-border, #a7f3d0);
+  background: var(--btn-success-soft, #ecfdf5);
+  color: var(--btn-success-text, #047857);
 }
 
 .medicines-table .row-action-button.status {
-  border-color: #86efac;
-  background: #e7fbea;
-  color: #00b85a;
-  box-shadow: 0 2px 6px rgba(34, 197, 94, 0.16);
+  border-color: var(--btn-success-border, #86efac);
+  background: var(--btn-success-soft, #e7fbea);
+  color: var(--btn-success-text, #16a34a);
 }
 
 .medicines-table .row-action-button.delete {
-  border-color: #fca5a5;
-  background: #fff0f0;
-  color: #ff3038;
-  box-shadow: 0 2px 6px rgba(239, 68, 68, 0.14);
+  border-color: var(--btn-danger-border, #fca5a5);
+  background: var(--btn-danger-soft, #fef2f2);
+  color: var(--btn-danger-text, #dc2626);
 }
 
 .medicines-table .row-action-button.status svg {
@@ -313,39 +308,47 @@
 }
 
 .medicine-actions button {
-  width: 29px;
-  height: 29px;
-  display: grid;
+  width: var(--btn-icon-btn-size, 32px);
+  height: var(--btn-icon-btn-size, 32px);
+  display: inline-grid;
   place-items: center;
-  border: 1px solid #e2e8f0;
-  border-radius: 7px;
-  background: #ffffff;
-  color: #2563eb;
+  padding: 0;
+  border: 1px solid var(--pms-border, #e2e8f0);
+  border-radius: var(--btn-radius-sm, 8px);
+  background: var(--pms-surface, #ffffff);
+  color: var(--pms-accent-strong, #007d79);
   cursor: pointer;
+  transition: var(--btn-transition, all 0.16s ease);
 }
 
 .medicine-actions button.view,
 .medicine-actions button.select {
-  color: #2563eb;
-  background: #eff6ff;
+  color: var(--btn-info-text, #0369a1);
+  background: var(--btn-info-soft, #e0f2fe);
+  border-color: var(--btn-info-border, #bae6fd);
 }
 
 .medicine-actions button.edit {
-  color: #0f766e;
-  background: #edfdf9;
+  color: var(--btn-success-text, #047857);
+  background: var(--btn-success-soft, #ecfdf5);
+  border-color: var(--btn-success-border, #a7f3d0);
 }
 
 .medicine-actions button.danger {
-  color: #ef4444;
-  background: #fff0f0;
+  color: var(--btn-danger-text, #dc2626);
+  background: var(--btn-danger-soft, #fef2f2);
+  border-color: var(--btn-danger-border, #fecaca);
 }
 
-.medicine-actions button:hover {
-  background: #eff6ff;
+.medicine-actions button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--pms-accent, #0bb5aa);
 }
 
-.medicine-actions button.danger:hover {
-  background: #fff4f4;
+.medicine-actions button.danger:hover:not(:disabled) {
+  background: var(--btn-danger-hover, #dc2626);
+  border-color: var(--btn-danger-hover, #dc2626);
+  color: #ffffff;
 }
 
 .medicine-actions button svg {

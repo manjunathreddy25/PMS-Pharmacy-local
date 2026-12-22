@@ -18,15 +18,18 @@ public class PurchaseOrderController : PharmacyApiControllerBase
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
     private readonly AdminNotificationService _notifications;
+    private readonly IPharmacyRealtimeNotifier? _realtime;
 
     public PurchaseOrderController(
         AppDbContext db,
         PharmacyPermissionChecker permissionChecker,
-        AdminNotificationService notifications)
+        AdminNotificationService notifications,
+        IPharmacyRealtimeNotifier? realtime = null)
     {
         _db = db;
         _permissionChecker = permissionChecker;
         _notifications = notifications;
+        _realtime = realtime;
     }
 
     // =====================================================
@@ -147,6 +150,8 @@ public class PurchaseOrderController : PharmacyApiControllerBase
         await _db.SaveChangesAsync();
 
         try { await _notifications.NotifyPurchaseOrderEventAsync(po.Id, "Created"); } catch { }
+        if (_realtime != null)
+            try { await _realtime.PublishReportsChangedAsync(PharmacyId, BranchId, new[] { "purchases", "reports" }); } catch { }
 
         return CreatedAtAction(
             nameof(Get),

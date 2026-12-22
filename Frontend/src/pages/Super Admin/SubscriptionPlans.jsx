@@ -218,6 +218,7 @@ export default function SubscriptionPlans() {
       priceRupees: 1999,
       billingIntervalMonths: 1,
       branchLimit: 1,
+      pharmacistLimit: 3,
       isPublished: true,
       tagline: 'Ideal for independent chemists & retail pharmacies.',
       badge: '',
@@ -245,9 +246,10 @@ export default function SubscriptionPlans() {
         amountPaise: full.amountPaise,
         billingIntervalMonths: full.billingIntervalMonths ?? 1,
         branchLimit: full.branchLimit !== undefined ? full.branchLimit : '',
+        pharmacistLimit: full.pharmacistLimit ?? null,
         isPublished: full.isPublished ?? true,
-        tagline: full.tagline || plan.tagline || '',
-        badge: full.badge || plan.badge || '',
+        tagline: full.tagline ?? plan.tagline ?? '',
+        badge: full.badge ?? plan.badge ?? '',
         popular: Boolean(full.popular ?? plan.popular),
         features: full.features || plan.features || [],
       })
@@ -621,7 +623,7 @@ export default function SubscriptionPlans() {
               {plansError && plans.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '12px 18px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '12px', marginBottom: '20px', color: '#b91c1c', fontSize: '13px' }}>
                   <span>⚠ {plansError}</span>
-                  <button type="button" className="sub-btn sub-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={loadPlans} disabled={loadingPlans}>
+                  <button type="button" className="sub-btn sub-btn-secondary pms-btn-sm" onClick={loadPlans} disabled={loadingPlans}>
                     ↻ Retry Refresh
                   </button>
                 </div>
@@ -994,7 +996,7 @@ export default function SubscriptionPlans() {
             <form onSubmit={handleSavePlan} className="sub-modal-form">
               <div className="sub-modal-body">
                 <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: '10px 14px', borderRadius: '10px', fontSize: '12px', color: '#1e40af', marginBottom: '16px' }}>
-                  ℹ <strong>Backend Contract:</strong> Persists <code>name</code>, <code>amountPaise</code> (calculated from rupees &times; 100), <code>billingIntervalMonths</code>, <code>branchLimit</code>, and <code>isPublished</code>{isNewPlan ? ' along with unique code' : ''}. Taglines, badges, and features have no backend fields yet and remain display-only.
+                  Customize pricing, branch and pharmacist limits, and the public plan description. Highlights describe the plan; feature access enforcement is configured separately.
                 </div>
 
                 {/* Plan Code: Required on Create; Read-only / Immutable on Edit */}
@@ -1106,49 +1108,38 @@ export default function SubscriptionPlans() {
                   <div className="sub-form-group">
                     <label htmlFor="plan-tagline">
                       Tagline / Subtitle
-                      <small style={{ color: '#94a3b8' }}>(Read-only display copy — not stored in backend)</small>
                     </label>
                     <input
                       id="plan-tagline"
                       type="text"
-                      disabled
                       value={editingPlan.tagline || ''}
-                      style={{ background: '#f8fafc', color: '#64748b', cursor: 'not-allowed' }}
+                      onChange={(e) => setEditingPlan({ ...editingPlan, tagline: e.target.value })}
                     />
                   </div>
 
                   <div className="sub-form-group">
                     <label htmlFor="plan-badge">
                       Marketing Badge
-                      <small style={{ color: '#94a3b8' }}>(Read-only display copy — not stored in backend)</small>
                     </label>
                     <input
                       id="plan-badge"
                       type="text"
-                      disabled
                       value={editingPlan.badge || ''}
-                      style={{ background: '#f8fafc', color: '#64748b', cursor: 'not-allowed' }}
+                      onChange={(e) => setEditingPlan({ ...editingPlan, badge: e.target.value })}
                     />
                   </div>
                 </div>
 
-                {/* Features list (Read-only copy) */}
-                <div className="sub-features-editor">
-                  <div className="sub-features-header">
-                    <strong>Plan Features &amp; Inclusions</strong>
-                    <span style={{ color: '#94a3b8', fontSize: '11px' }}>
-                      (Display copy only — backend feature list schema pending)
-                    </span>
+                <div className="sub-form-row">
+                  <div className="sub-form-group">
+                    <label htmlFor="plan-pharmacist-limit">Pharmacist account limit<small>Across all branches; Admin excluded. Blank means unlimited.</small></label>
+                    <input id="plan-pharmacist-limit" type="number" min="0" step="1" value={editingPlan.pharmacistLimit ?? ''} onChange={(e) => setEditingPlan({ ...editingPlan, pharmacistLimit: e.target.value === '' ? null : Number(e.target.value) })} />
                   </div>
-
-                  <div className="sub-features-item-list">
-                    {(editingPlan.features || []).map((feat, idx) => (
-                      <div key={idx} className="sub-feature-item-row" style={{ opacity: 0.9 }}>
-                        <span style={{ color: '#0d9488', fontWeight: 800, fontSize: '11px', flex: 'none' }}>✓</span>
-                        <span style={{ fontSize: '13px', color: '#334155', padding: '6px 0' }}>{feat}</span>
-                      </div>
-                    ))}
-                  </div>
+                  <label className="sub-checkbox-group"><input type="checkbox" checked={Boolean(editingPlan.popular)} onChange={(e) => setEditingPlan({ ...editingPlan, popular: e.target.checked })} />Mark as popular</label>
+                </div>
+                <div className="sub-form-group">
+                  <label htmlFor="plan-highlights">Plan features and inclusions<small>One highlight per line, up to 50. Display text does not grant module permissions.</small></label>
+                  <textarea id="plan-highlights" rows="8" value={(editingPlan.features || []).join('\n')} onChange={(e) => setEditingPlan({ ...editingPlan, features: e.target.value.split('\n') })} />
                 </div>
               </div>
 
@@ -1166,7 +1157,7 @@ export default function SubscriptionPlans() {
                   disabled={submittingPlan}
                   className="sub-btn sub-btn-primary"
                 >
-                  {submittingPlan ? 'Saving Plan...' : (isNewPlan ? 'Create Plan (201)' : 'Save Plan Changes (204)')}
+                  {submittingPlan ? 'Saving Plan...' : (isNewPlan ? 'Create Plan' : 'Save Plan Changes')}
                 </button>
               </footer>
             </form>

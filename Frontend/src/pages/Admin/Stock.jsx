@@ -1,5 +1,5 @@
 import { confirmAction } from '../../components/confirmAction'
-import { useDeferredValue, useEffect, useState, useMemo } from 'react'
+import { useDeferredValue, useEffect, useRef, useState, useMemo } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import RowActions from '../../components/RowActions'
@@ -17,10 +17,12 @@ import {
   getMedicineBatches,
   getLowStockInventory,
   getMedicineStock,
+  getPharmacyMedicineStock,
   getNearExpiryInventory,
   getOutOfStockInventory,
   listMedicines,
   quarantineInventoryBatch,
+  quickAddPharmacyStock,
   updateInventoryLevels,
   getPharmacyAdminDashboard,
   readLocalMedicines,
@@ -363,6 +365,22 @@ export default function Stock({ initialView }) {
     purchaseDate: '',
     notes: ''
   })
+  const [stockLookup, setStockLookup] = useState({
+    loading: false,
+    medicineId: '',
+    availableStock: null,
+    unitPrice: null,
+    strength: '',
+    error: ''
+  })
+  const [addStockWarning, setAddStockWarning] = useState({
+    open: false,
+    quantity: 0,
+    availableStock: 0,
+    unitPrice: 0,
+    amount: 0
+  })
+  const addStockInFlightRef = useRef(false)
 
   // Adjust Stock Form
   const [adjustmentForm, setAdjustmentForm] = useState({
@@ -858,42 +876,83 @@ export default function Stock({ initialView }) {
     return filteredItems.slice(start, start + pageSize)
   }, [filteredItems, currentPage, pageSize])
 
-  // Form Submissions
-  async function handleAddStockSubmit(e) {
-    e.preventDefault()
+  async function fetchSelectedMedicineStock(medicineId) {
+    if (!medicineId) {
+      setStockLookup({ loading: false, medicineId: '', availableStock: null, unitPrice: null, strength: '', error: '' })
+      return
+    }
+    setStockLookup(prev => ({ ...prev, loading: true, medicineId: String(medicineId), error: '' }))
+    try {
+      const res = await getPharmacyMedicineStock(medicineId)
+      const available = Number(res?.availableStock ?? res?.AvailableStock ?? 0)
+      const price = Number(res?.unitPrice ?? res?.UnitPrice ?? 0)
+      const strength = String(res?.strength ?? res?.Strength ?? '').trim()
+      setStockLookup({
+        loading: false,
+        medicineId: String(medicineId),
+        availableStock: Number.isFinite(available) ? available : 0,
+        unitPrice: Number.isFinite(price) ? price : 0,
+        strength,
+        error: ''
+      })
+      setStockForm(prev => (
+        String(prev.medicineId) === String(medicineId) && !prev.costPrice && price > 0
+          ? { ...prev, costPrice: String(price) }
+          : prev
+      ))
+    } catch (err) {
+      setStockLookup({
+        loading: false,
+        medicineId: String(medicineId),
+        availableStock: null,
+        unitPrice: null,
+        strength: '',
+        error: err?.message || 'Unable to fetch available stock.'
+      })
+    }
+  }
+
+  async function executeAddStockSubmit() {
+    if (addStockInFlightRef.current) return
+    addStockInFlightRef.current = true
     setLoading(true)
     try {
-      const body = {
-        medicineId: stockForm.medicineId,
-        batchNo: stockForm.batchNo,
-        quantity: Number(stockForm.quantity),
-        expiryDate: stockForm.expiryDate,
-        costPrice: stockForm.costPrice ? Number(stockForm.costPrice) : undefined,
-        sellingPrice: stockForm.sellingPrice ? Number(stockForm.sellingPrice) : undefined,
-        supplier: stockForm.supplier || undefined,
-        purchaseDate: stockForm.purchaseDate || undefined,
-        notes: stockForm.notes || undefined
-      }
-      const response = await addInventoryStock(body)
+      const qty = Number(stockForm.quantity)
+      const effectiveUnitPrice = stockForm.costPrice !== ''
+        ? Number(stockForm.costPrice)
+        : Number(stockLookup.unitPrice ?? 0)
 
-      // Also update local cache so Medicines page and Stock cards reflect updated stock immediately
-      const allMeds = readLocalMedicines()
-      const targetIdx = allMeds.findIndex(m => String(m?.id || m?._id || m?.medicineId) === String(stockForm.medicineId))
-      if (targetIdx >= 0) {
-        const curStock = Number(allMeds[targetIdx].stock ?? allMeds[targetIdx].quantity ?? 0)
-        allMeds[targetIdx] = {
-          ...allMeds[targetIdx],
-          stock: curStock + Number(stockForm.quantity),
-          quantity: curStock + Number(stockForm.quantity),
-          initialStockCount: curStock + Number(stockForm.quantity),
-          ...(stockForm.expiryDate ? { expiryDate: stockForm.expiryDate } : {}),
-          ...(stockForm.costPrice ? { purchasePrice: Number(stockForm.costPrice), costPrice: Number(stockForm.costPrice) } : {}),
-          ...(stockForm.sellingPrice ? { sellingPrice: Number(stockForm.sellingPrice), price: Number(stockForm.sellingPrice) } : {})
+      let response
+      if (String(stockForm.batchNo || '').trim() && String(stockForm.expiryDate || '').trim()) {
+        const body = {
+          medicineId: stockForm.medicineId,
+          batchNo: stockForm.batchNo,
+          quantity: qty,
+          expiryDate: stockForm.expiryDate,
+          costPrice: stockForm.costPrice ? Number(stockForm.costPrice) : undefined,
+          sellingPrice: stockForm.sellingPrice ? Number(stockForm.sellingPrice) : undefined,
+          supplier: stockForm.supplier || undefined,
+          purchaseDate: stockForm.purchaseDate || undefined,
+          notes: stockForm.notes || undefined
         }
-        writeLocalMedicines(allMeds)
+        response = await addInventoryStock(body)
+      } else {
+        response = await quickAddPharmacyStock({
+          medicineId: Number(stockForm.medicineId),
+          quantity: qty,
+          unitPrice: Number.isFinite(effectiveUnitPrice) ? effectiveUnitPrice : 0,
+          batchNumber: stockForm.batchNo ? String(stockForm.batchNo).trim() : undefined,
+          expiryDate: stockForm.expiryDate || undefined,
+          notes: stockForm.notes || undefined
+        })
+      }
+
+      if (response?.availableStock !== undefined && response?.availableStock !== null) {
+        setStockLookup(prev => ({ ...prev, availableStock: Number(response.availableStock) }))
       }
 
       showToast(response?.message || 'Stock added successfully!')
+      setAddStockWarning({ open: false, quantity: 0, availableStock: 0, unitPrice: 0, amount: 0 })
       setAddStockOpen(false)
       setStockForm({
         medicineId: '',
@@ -906,13 +965,44 @@ export default function Stock({ initialView }) {
         purchaseDate: '',
         notes: ''
       })
+      setStockLookup({ loading: false, medicineId: '', availableStock: null, unitPrice: null, strength: '', error: '' })
       await load(view)
       loadSummaryMetrics()
     } catch (err) {
       showToast(err.message, 'error')
     } finally {
+      addStockInFlightRef.current = false
       setLoading(false)
     }
+  }
+
+  // Form Submissions
+  async function handleAddStockSubmit(e) {
+    e.preventDefault()
+    if (addStockInFlightRef.current || loading) return
+
+    const qty = Number(stockForm.quantity)
+    if (!Number.isFinite(qty) || qty <= 0) {
+      showToast('Stock quantity must be greater than zero.', 'error')
+      return
+    }
+
+    const effectiveUnitPrice = stockForm.costPrice !== ''
+      ? Number(stockForm.costPrice)
+      : Number(stockLookup.unitPrice ?? 0)
+
+    if (stockLookup.availableStock !== null && qty > stockLookup.availableStock) {
+      setAddStockWarning({
+        open: true,
+        quantity: qty,
+        availableStock: stockLookup.availableStock,
+        unitPrice: Number.isFinite(effectiveUnitPrice) ? effectiveUnitPrice : 0,
+        amount: Math.round(qty * (Number.isFinite(effectiveUnitPrice) ? effectiveUnitPrice : 0) * 100) / 100
+      })
+      return
+    }
+
+    await executeAddStockSubmit()
   }
 
   async function handleAdjustSubmit(e) {
@@ -1565,6 +1655,7 @@ export default function Stock({ initialView }) {
                               sellingPrice: found?.sellingPrice ?? found?.price ?? prev.sellingPrice,
                               costPrice: found?.purchasePrice ?? found?.costPrice ?? prev.costPrice
                             }))
+                            fetchSelectedMedicineStock(val)
                           }}
                           required
                         >
@@ -1586,32 +1677,54 @@ export default function Stock({ initialView }) {
                       )}
                     </div>
                     <div className="stock-form-group">
-                      <label>Batch Number *</label>
+                      <label>Batch Number</label>
                       <input
                         type="text"
+                        placeholder="Optional for quick add"
                         value={stockForm.batchNo}
                         onChange={(e) => setStockForm({...stockForm, batchNo: e.target.value})}
-                        required
                       />
                     </div>
                   </div>
+                  {stockForm.medicineId && (
+                    <div className="stock-detail-row" style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: 8, marginBottom: 12, border: '1px solid #e2e8f0' }}>
+                      <div className="stock-form-group" style={{ marginBottom: 0 }}>
+                        <label>Available Stock</label>
+                        <div style={{ fontWeight: 700, fontSize: 15 }}>
+                          {stockLookup.loading ? 'Loading...' : (stockLookup.availableStock !== null ? `${stockLookup.availableStock} units` : (stockLookup.error || '-'))}
+                        </div>
+                      </div>
+                      <div className="stock-form-group" style={{ marginBottom: 0 }}>
+                        <label>Calculated Amount (Qty × Unit Price)</label>
+                        <div style={{ fontWeight: 700, fontSize: 15 }}>
+                          {(() => {
+                            const q = Number(stockForm.quantity) || 0
+                            const p = stockForm.costPrice !== '' ? Number(stockForm.costPrice) : Number(stockLookup.unitPrice ?? 0)
+                            const amt = q > 0 && Number.isFinite(p) ? q * p : 0
+                            return `₹${amt.toFixed(2)}`
+                          })()}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   <div className="stock-detail-row">
                     <div className="stock-form-group">
                       <label>Stock Quantity *</label>
                       <input
                         type="number"
+                        min="1"
+                        step="1"
                         value={stockForm.quantity}
                         onChange={(e) => setStockForm({...stockForm, quantity: e.target.value})}
                         required
                       />
                     </div>
                     <div className="stock-form-group">
-                      <label>Expiry Date *</label>
+                      <label>Expiry Date</label>
                       <input
                         type="date"
                         value={stockForm.expiryDate}
                         onChange={(e) => setStockForm({...stockForm, expiryDate: e.target.value})}
-                        required
                       />
                     </div>
                   </div>
@@ -1661,9 +1774,49 @@ export default function Stock({ initialView }) {
                 </div>
                 <div className="stock-modal-footer">
                   <button type="button" className="stock-btn stock-btn-secondary" onClick={() => setAddStockOpen(false)}>Cancel</button>
-                  <button type="submit" className="stock-btn stock-btn-primary">Add Stock</button>
+                  <button type="submit" className="stock-btn stock-btn-primary" disabled={loading}>
+                    {loading ? 'Saving...' : 'Add Stock'}
+                  </button>
                 </div>
               </form>
+            </div>
+          )}
+
+          {addStockWarning.open && (
+            <div className="stock-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="add-stock-warning-title">
+              <div className="stock-modal-container" style={{ maxWidth: 440 }}>
+                <div className="stock-modal-header">
+                  <h2 id="add-stock-warning-title">Confirm Large Stock Addition</h2>
+                  <button
+                    type="button"
+                    className="stock-modal-close"
+                    onClick={() => setAddStockWarning(prev => ({ ...prev, open: false }))}
+                    disabled={loading}
+                  >&times;</button>
+                </div>
+                <div className="stock-modal-body">
+                  <p style={{ margin: '0 0 10px' }}>
+                    You are about to add <strong>{addStockWarning.quantity}</strong> units, which is greater than the current Available Stock (<strong>{addStockWarning.availableStock}</strong> units).
+                  </p>
+                  <p style={{ margin: 0, color: '#475569', fontSize: 13 }}>
+                    Amount: <strong>₹{addStockWarning.amount.toFixed(2)}</strong> &middot; Resulting Stock: <strong>{addStockWarning.availableStock + addStockWarning.quantity}</strong> units.
+                  </p>
+                </div>
+                <div className="stock-modal-footer">
+                  <button
+                    type="button"
+                    className="stock-btn stock-btn-secondary"
+                    onClick={() => setAddStockWarning(prev => ({ ...prev, open: false }))}
+                    disabled={loading}
+                  >Cancel</button>
+                  <button
+                    type="button"
+                    className="stock-btn stock-btn-primary"
+                    onClick={executeAddStockSubmit}
+                    disabled={loading}
+                  >{loading ? 'Submitting...' : 'Continue'}</button>
+                </div>
+              </div>
             </div>
           )}
 

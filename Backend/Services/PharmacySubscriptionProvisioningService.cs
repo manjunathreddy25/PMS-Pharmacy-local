@@ -175,8 +175,17 @@ public sealed class PharmacySubscriptionProvisioningService(
         db.Users.Add(admin);
         await db.SaveChangesAsync(ct);
 
-        db.UserPermissions.AddRange(PermissionModules.PharmacyAdmin
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+        var adminModules = PermissionModules.PharmacyAdmin
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(request.AllowedPermissionKeysJson))
+        {
+            var allowedKeys = SubscriptionEntitlementService.ParseAllowlisted(
+                request.AllowedPermissionKeysJson,
+                SubscriptionEntitlementService.ServerAllowlistedPermissions);
+            adminModules = adminModules.Where(m => allowedKeys.Contains(m));
+        }
+
+        db.UserPermissions.AddRange(adminModules
             .Select(module => new UserPermission
             {
                 UserId = admin.Id,

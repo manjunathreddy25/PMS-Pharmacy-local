@@ -4,6 +4,7 @@ using AuthDemo.Constants;
 using AuthDemo.Data;
 using AuthDemo.Helpers;
 using AuthDemo.Models;
+using AuthDemo.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -14,7 +15,10 @@ namespace AuthDemo.Controllers;
 [ApiController]
 [Authorize(Roles = "PharmacyAdmin")]
 [Route("api/roles")]
-public sealed class RolesController(AppDbContext db, PharmacyPermissionChecker permissions) : PharmacyApiControllerBase
+public sealed class RolesController(
+    AppDbContext db,
+    PharmacyPermissionChecker permissions,
+    SubscriptionEntitlementService entitlementService) : PharmacyApiControllerBase
 {
     public sealed record ModulePermission(string Module, bool CanView, bool CanCreate, bool CanEdit, bool CanDelete);
 
@@ -77,6 +81,12 @@ public sealed class RolesController(AppDbContext db, PharmacyPermissionChecker p
 
         var rules = ReadRules(template);
         if (!await CanDelegate(rules)) return Forbid();
+        var entitlementError = await entitlementService.CheckRoleAndPermissionsAsync(
+            PharmacyId,
+            "Pharmacist",
+            rules.Where(r => r.CanView || r.CanCreate || r.CanEdit || r.CanDelete).Select(r => r.Module),
+            ct);
+        if (entitlementError is not null) return entitlementError;
         var existing = await db.UserPermissions.Where(x => x.UserId == pharmacist.Id).ToListAsync(ct);
         var now = DateTime.UtcNow;
         foreach (var rule in rules)

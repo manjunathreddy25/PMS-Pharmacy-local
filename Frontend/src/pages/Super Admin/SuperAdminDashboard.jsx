@@ -306,7 +306,7 @@ function SuperAdminDashboard() {
           </div>
         </section>
 
-        {loading ? <p className="reference-message">Loading dashboard...</p> : error ? <div className="reference-message error" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>{error} <button onClick={loadDashboard} style={{ padding: '6px 18px', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: '0.9rem' }}>Retry</button></div> : (
+        {loading ? <p className="reference-message">Loading dashboard...</p> : error ? <div className="reference-message error" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>{error} <button type="button" className="pms-retry-btn" onClick={loadDashboard}>Retry</button></div> : (
           <>
             <section className="reference-stats-three">
               <article className="stat-card stat-card-mint">

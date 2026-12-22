@@ -8,6 +8,7 @@ import './components/themeManager'
 import { isJwtTokenExpired, readStoredToken } from './config/api'
 import { hasPermission, hasPharmacistPermission, readAdminPermissions, readPharmacistPermissions } from './config/permissions'
 import './App.css'
+import './components/ButtonSystem.css'
 import './components/RoleScreenStyles.css'
 
 const CHUNK_RELOAD_STORAGE_KEY = 'pms_chunk_reload_at'

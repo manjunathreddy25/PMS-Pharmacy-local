@@ -1,346 +1,660 @@
 import { confirmAction } from '../../components/confirmAction'
-import { useEffect, useState, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import RowActions from '../../components/RowActions'
-import { listMedicines, disposeInventoryBatch, getPharmacySettings } from '../../config/api'
+import {
+  DEFAULT_EXPIRY_WARNING_DAYS,
+  classifyExpiry,
+  expiryDateIso,
+  formatDaysRemainingLabel,
+  recommendedExpiryAction,
+} from '../../components/expiryAlertModel'
+import {
+  disposeInventoryBatch,
+  getAdminNotificationSettings,
+  getExpiredInventory,
+  getInventoryStockDetails,
+  getNearExpiryInventoryDetails,
+  getPharmacySettings,
+  listPharmacyBranches,
+  quarantineInventoryBatch,
+} from '../../config/api'
 import AdminLayout from './AdminLayout'
+import './ExpiryAlerts.css'
 
-function normalizeList(response) {
+function unwrapArray(response) {
   if (Array.isArray(response)) return response
   if (Array.isArray(response?.data)) return response.data
   if (Array.isArray(response?.data?.items)) return response.data.items
   if (Array.isArray(response?.items)) return response.items
-  if (Array.isArray(response?.inventory)) return response.inventory
   if (Array.isArray(response?.results)) return response.results
   return []
 }
 
-export const EXPIRY_ALERT_DAYS = 10
-
-function expiryOf(item) {
-  return item?.expiryDate || item?.ExpiryDate || item?.expiresAt || item?.expiry || item?.Expiry || item?.batch?.expiryDate || ''
-}
-
-function daysLeftOf(item) {
-  if (item?.daysLeft !== undefined && item?.daysLeft !== null && item?.daysLeft !== '') return Number(item.daysLeft)
-  const raw = expiryOf(item)
-  if (!raw) return null
-  const exp = new Date(raw)
-  if (isNaN(exp)) return null
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  exp.setHours(0, 0, 0, 0)
-  return Math.round((exp - today) / 86400000)
-}
-
-function formatDate(raw) {
-  if (!raw) return '-'
-  const d = new Date(raw)
-  return isNaN(d) ? String(raw) : d.toISOString().slice(0, 10)
-}
-
-function stockOf(item) {
-  const keys = ['stock', 'Stock', 'stockQuantity', 'StockQuantity', 'currentStock', 'CurrentStock', 'availableStock', 'AvailableStock', 'totalStock', 'TotalStock', 'quantity', 'Quantity', 'qty', 'initialStockCount', 'InitialStockCount']
-  for (const k of keys) {
-    const v = item?.[k]
-    if (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) return Number(v)
+function readTenantContext() {
+  try {
+    const assignment = JSON.parse(sessionStorage.getItem('pharmacyAdminAssignment') || localStorage.getItem('pharmacyAdminAssignment') || '{}')
+    return {
+      pharmacyName:
+        assignment?.pharmacyName ||
+        assignment?.pharmacy?.name ||
+        sessionStorage.getItem('workingPharmacyName') ||
+        localStorage.getItem('workingPharmacyName') ||
+        'Assigned Pharmacy',
+      branchName:
+        assignment?.branchName ||
+        assignment?.branchLocation ||
+        assignment?.branch?.name ||
+        'Main Branch',
+    }
+  } catch {
+    return { pharmacyName: 'Assigned Pharmacy', branchName: 'Main Branch' }
   }
-  return 0
 }
 
-function getMedicineName(item) {
-  return item?.medicineName || item?.medicine?.name || item?.name || item?.Name || 'medicine'
+function formatMoney(value) {
+  if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return '—'
+  return `₹${Number(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
-function getId(item, index) {
-  return item?._id || item?.id || item?.medicineId || item?.batchId || `${getMedicineName(item)}-${index}`
-}
-
-function formatDaysLeft(daysLeft) {
-  if (daysLeft === null || daysLeft === undefined) return '-'
-  if (daysLeft < 0) return `Expired ${Math.abs(daysLeft)} day(s) ago`
-  if (daysLeft === 0) return 'Expires today'
-  return `${daysLeft} day(s)`
+function normalizeStatusParam(raw) {
+  const s = String(raw || '').trim().toLowerCase()
+  if (s === 'expired') return 'expired'
+  if (s === 'expiring-today' || s === 'today') return 'expiring-today'
+  if (s === 'within-7' || s === '7') return 'within-7'
+  if (s === 'within-30' || s === '30' || s === 'near' || s === 'near-expiry' || s === 'expiring-soon') return 'expiring-soon'
+  return 'all'
 }
 
 export default function ExpiryAlerts() {
   const navigate = useNavigate()
   const location = useLocation()
   const { showToast } = useToast()
-  const [mode, setMode] = useState('alerts') // 'alerts' (all), 'near', 'expired'
+
+  const initialParams = useMemo(() => new URLSearchParams(location.search || ''), [location.search])
+
   const [expiryHorizonDays, setExpiryHorizonDays] = useState(30)
-  const [allAlerts, setAllAlerts] = useState([])
-  const [loading, setLoading] = useState(false)
-  const [search, setSearch] = useState(() => new URLSearchParams(location.search || '').get('search') || '')
-  const [statusFilter, setStatusFilter] = useState(() => new URLSearchParams(location.search || '').get('status') || 'all')
+  const [alerts, setAlerts] = useState([])
+  const [branches, setBranches] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [viewingItem, setViewingItem] = useState(null)
 
-  async function handleDispose(item) {
-    const batchNo = item?.batchNo || item?.batchNumber
-    const medName = getMedicineName(item)
-    if (!await confirmAction(`Are you sure you want to dispose expired medicine: ${medName} (batch: ${batchNo || 'N/A'})?`)) return
-    try {
-      if (batchNo) {
-        await disposeInventoryBatch(batchNo, { reason: 'Expired medicine alert disposal' })
-      }
-      setAllAlerts((current) => current.filter((it) => (it?.id || it?._id) !== (item?.id || item?._id)))
-      showToast(`Medicine ${medName} removed from alerts.`, 'success')
-    } catch (err) {
-      showToast(err.message || 'Error disposing batch.', 'error')
+  const [filterState, setFilterState] = useState(() => ({
+    searchKey: location.search || '',
+    statusFilter: normalizeStatusParam(initialParams.get('status')),
+    pharmacyFilter: initialParams.get('pharmacy') || 'all',
+    branchFilter: initialParams.get('branch') || 'all',
+    medicineFilter: initialParams.get('medicine') || initialParams.get('search') || '',
+    batchFilter: initialParams.get('batch') || '',
+    fromDate: '',
+    toDate: '',
+  }))
+
+  const activeFilters = useMemo(() => {
+    const searchKey = location.search || ''
+    if (filterState.searchKey === searchKey) return filterState
+    const p = new URLSearchParams(searchKey)
+    return {
+      searchKey,
+      statusFilter: p.has('status') ? normalizeStatusParam(p.get('status')) : filterState.statusFilter,
+      pharmacyFilter: p.has('pharmacy') ? (p.get('pharmacy') || 'all') : filterState.pharmacyFilter,
+      branchFilter: p.has('branch') ? (p.get('branch') || 'all') : filterState.branchFilter,
+      medicineFilter: (p.has('medicine') || p.has('search')) ? (p.get('medicine') || p.get('search') || '') : filterState.medicineFilter,
+      batchFilter: p.has('batch') ? (p.get('batch') || '') : filterState.batchFilter,
+      fromDate: filterState.fromDate,
+      toDate: filterState.toDate,
     }
-  }
+  }, [filterState, location.search])
 
-  function handleEdit(item) {
-    const batchOrName = item?.batchNo || item?.batchNumber || getMedicineName(item)
-    const targetView = item?.daysLeft !== null && item?.daysLeft < 0 ? 'expired' : 'near'
-    showToast(`Redirecting to Stock for ${getMedicineName(item)}...`, 'info')
-    navigate(`/admin/stock?view=${targetView}&search=${encodeURIComponent(batchOrName)}`)
-  }
+  const { statusFilter, pharmacyFilter, branchFilter, medicineFilter, batchFilter, fromDate, toDate } = activeFilters
+  const updateFilter = (patch) => setFilterState((prev) => ({
+    ...(prev.searchKey === (location.search || '') ? prev : activeFilters),
+    searchKey: location.search || '',
+    ...patch,
+  }))
+  const setStatusFilter = (val) => updateFilter({ statusFilter: val })
+  const setPharmacyFilter = (val) => updateFilter({ pharmacyFilter: val })
+  const setBranchFilter = (val) => updateFilter({ branchFilter: val })
+  const setMedicineFilter = (val) => updateFilter({ medicineFilter: val })
+  const setBatchFilter = (val) => updateFilter({ batchFilter: val })
+  const setFromDate = (val) => updateFilter({ fromDate: val })
+  const setToDate = (val) => updateFilter({ toDate: val })
 
-  async function loadAlerts() {
+  const abortRef = useRef(null)
+
+  const loadAlerts = useCallback(async () => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const signal = controller.signal
+
     setLoading(true)
+    setLoadError('')
     try {
-      const [settingsRes, response] = await Promise.allSettled([
-        getPharmacySettings({ strictBackend: true }),
-        listMedicines({ page: 1, pageSize: 1000 }),
+      const tenant = readTenantContext()
+      const [settingsRes, notifSettingsRes] = await Promise.all([
+        getPharmacySettings({ strictBackend: true, cache: 'no-store', signal }).catch(() => null),
+        getAdminNotificationSettings({ cache: 'no-store', signal }).catch(() => null),
       ])
-      const s = settingsRes.status === 'fulfilled' ? (settingsRes.value?.settings || settingsRes.value?.data?.settings || {}) : {}
-      const configuredDays = Number(s?.expiryAlertHorizonDays ?? s?.ExpiryAlertHorizonDays ?? s?.expiryAlertDays)
-      const horizon = Number.isFinite(configuredDays) && configuredDays > 0 ? configuredDays : 30
+      if (signal.aborted) return
+      const settings = settingsRes?.settings || settingsRes?.data?.settings || {}
+      const notifData = notifSettingsRes?.data || notifSettingsRes || {}
+      const configuredDays = Number(
+        notifData?.expiryWarningDays ??
+        notifData?.ExpiryWarningDays ??
+        settings?.expiryAlertHorizonDays ??
+        settings?.ExpiryAlertHorizonDays ??
+        settings?.expiryAlertDays
+      )
+      const horizon = Number.isFinite(configuredDays) && configuredDays > 0 ? configuredDays : DEFAULT_EXPIRY_WARNING_DAYS
       setExpiryHorizonDays(horizon)
 
-      const medPayload = response.status === 'fulfilled' ? response.value : []
-      if (response.status === 'rejected') throw response.reason
+      const resolvedPharmacy = settings?.pharmacyName || tenant.pharmacyName
+      const resolvedBranch = settings?.branchLocation || tenant.branchName
 
-      const alerts = normalizeList(medPayload)
-        .map((m) => {
-          const daysLeft = daysLeftOf(m)
-          return {
-            ...m,
-            medicineName: getMedicineName(m),
-            quantity: stockOf(m),
-            expiryDate: expiryOf(m),
-            daysLeft,
-            status: daysLeft !== null && daysLeft < 0 ? 'expired' : 'near expiry',
+      const [expiredRes, nearRes, stockDetailsRes, branchesRes] = await Promise.allSettled([
+        getExpiredInventory({ authRole: 'pharmacyAdmin', cache: 'no-store', signal }),
+        getNearExpiryInventoryDetails({ days: Math.max(horizon, 30) }, { authRole: 'pharmacyAdmin', cache: 'no-store', signal }),
+        getInventoryStockDetails({ pageNumber: 1, pageSize: 100 }, { authRole: 'pharmacyAdmin', cache: 'no-store', signal }),
+        listPharmacyBranches().catch(() => null),
+      ])
+
+      if (signal.aborted) return
+
+      const branchList = branchesRes.status === 'fulfilled' ? unwrapArray(branchesRes.value) : []
+      setBranches(branchList)
+
+      const stockRows = stockDetailsRes.status === 'fulfilled' ? unwrapArray(stockDetailsRes.value) : []
+      const totalStockPages = Number(stockDetailsRes.status === 'fulfilled' ? (stockDetailsRes.value?.pagination?.totalPages ?? stockDetailsRes.value?.Pagination?.TotalPages ?? 1) : 1)
+      if (totalStockPages > 1) {
+        const extraPages = await Promise.allSettled(
+          Array.from({ length: Math.min(totalStockPages, 10) - 1 }, (_, i) =>
+            getInventoryStockDetails({ pageNumber: i + 2, pageSize: 100 }, { authRole: 'pharmacyAdmin', cache: 'no-store', signal })
+          )
+        )
+        for (const pRes of extraPages) {
+          if (pRes.status === 'fulfilled') stockRows.push(...unwrapArray(pRes.value))
+        }
+      }
+      const batchMetadataByKey = new Map()
+      const medCodeById = new Map()
+
+      for (const med of stockRows) {
+        const medId = String(med?.medicineId ?? med?.MedicineId ?? '')
+        const medCode = med?.medicineCode ?? med?.MedicineCode ?? ''
+        if (medId && medCode) medCodeById.set(medId, medCode)
+
+        const medBatches = Array.isArray(med?.batches || med?.Batches) ? (med.batches || med.Batches) : []
+        for (const batch of medBatches) {
+          const bId = batch?.batchId ?? batch?.BatchId ?? batch?.id ?? batch?.Id
+          const bNo = String(batch?.batchNumber ?? batch?.BatchNumber ?? '').trim()
+          const enriched = {
+            medicineId: med?.medicineId ?? med?.MedicineId ?? null,
+            medicineCode: medCode,
+            medicineName: med?.medicineName ?? med?.MedicineName ?? '',
+            batchId: bId,
+            batchNumber: bNo,
+            manufactureDate: expiryDateIso(batch?.manufactureDate ?? batch?.ManufactureDate ?? ''),
+            expiryDate: expiryDateIso(batch),
+            purchasePrice: batch?.purchasePrice ?? batch?.PurchasePrice ?? null,
+            availableQuantity: batch?.availablePieces ?? batch?.AvailablePieces ?? batch?.remainingQuantity ?? batch?.RemainingQuantity ?? null,
+            isQuarantined: Boolean(batch?.isQuarantined ?? batch?.IsQuarantined),
+            expiryStatus: batch?.expiryStatus ?? batch?.ExpiryStatus ?? '',
           }
-        })
-        .filter((m) => m.daysLeft !== null && m.daysLeft <= horizon)
-        .sort((a, b) => a.daysLeft - b.daysLeft)
+          if (bId != null) batchMetadataByKey.set(`id:${bId}`, enriched)
+          if (medId && bNo) batchMetadataByKey.set(`med:${medId}|${bNo.toLowerCase()}`, enriched)
+        }
+      }
 
-      setAllAlerts(alerts)
+      const rawRecords = [
+        ...(expiredRes.status === 'fulfilled' ? unwrapArray(expiredRes.value) : []),
+        ...(nearRes.status === 'fulfilled' ? unwrapArray(nearRes.value) : []),
+      ]
+
+      if (expiredRes.status === 'rejected' && nearRes.status === 'rejected' && stockDetailsRes.status === 'rejected') {
+        throw expiredRes.reason || nearRes.reason || new Error('Unable to fetch expiry alerts from the backend.')
+      }
+
+      // Include any expired/near-expiry active batches discovered in stock-details if missing from summary routes
+      for (const meta of batchMetadataByKey.values()) {
+        const cls = classifyExpiry({ ...meta, daysLeft: null }, { warningDays: horizon })
+        if ((meta.availableQuantity ?? 0) > 0 && (cls.isExpired || cls.isExpiringSoon || cls.isExpiringToday)) {
+          rawRecords.push(meta)
+        }
+      }
+
+      const deduped = new Map()
+      for (const raw of rawRecords) {
+        const bId = raw?.id ?? raw?.Id ?? raw?.batchId ?? raw?.BatchId ?? null
+        const medId = raw?.medicineId ?? raw?.MedicineId ?? null
+        const batchNo = String(raw?.batchNumber ?? raw?.BatchNumber ?? raw?.batchNo ?? '').trim()
+        const meta =
+          (bId != null ? batchMetadataByKey.get(`id:${bId}`) : null) ||
+          (medId != null && batchNo ? batchMetadataByKey.get(`med:${medId}|${batchNo.toLowerCase()}`) : null) ||
+          null
+
+        const merged = { ...raw, ...meta }
+        const qty = Number(merged?.remainingQuantity ?? merged?.RemainingQuantity ?? merged?.availablePieces ?? merged?.AvailablePieces ?? merged?.quantity ?? merged?.Quantity ?? 0)
+        if (!Number.isFinite(qty) || qty <= 0) continue
+
+        const expIso = expiryDateIso(merged)
+        const cls = classifyExpiry({ ...merged, daysLeft: null, expiryDate: expIso }, { warningDays: horizon })
+        if (cls.isValid || cls.isMissing) continue
+
+        const dedupeKey = bId != null ? `id:${bId}` : `med:${medId || merged.medicineName}|${batchNo || expIso}`
+        if (deduped.has(dedupeKey)) continue
+
+        const purchasePriceRaw = merged?.purchasePrice ?? merged?.PurchasePrice ?? meta?.purchasePrice ?? null
+        const purchasePrice = purchasePriceRaw !== null && purchasePriceRaw !== '' && Number.isFinite(Number(purchasePriceRaw))
+          ? Number(purchasePriceRaw)
+          : null
+        const affectedValue = purchasePrice !== null ? Math.round(qty * purchasePrice * 100) / 100 : null
+
+        const normalized = {
+          key: dedupeKey,
+          batchId: bId ?? meta?.batchId ?? null,
+          medicineId: medId,
+          medicineName: merged?.medicineName ?? merged?.MedicineName ?? merged?.name ?? 'Medicine',
+          medicineCode: merged?.medicineCode ?? merged?.MedicineCode ?? medCodeById.get(String(medId || '')) ?? '—',
+          batchNumber: batchNo || '—',
+          pharmacyName: merged?.pharmacyName ?? merged?.PharmacyName ?? resolvedPharmacy,
+          branchName: merged?.branchName ?? merged?.BranchName ?? resolvedBranch,
+          manufactureDate: expiryDateIso(merged?.manufactureDate ?? merged?.ManufactureDate ?? meta?.manufactureDate ?? '') || '—',
+          expiryDate: expIso || '—',
+          availableQuantity: qty,
+          daysLeft: cls.daysLeft,
+          purchasePrice,
+          affectedValue,
+          isQuarantined: Boolean(merged?.isQuarantined ?? merged?.IsQuarantined),
+          statusCode: cls.code,
+          statusLabel: cls.label,
+          statusTone: cls.tone,
+          recommendedAction: recommendedExpiryAction({
+            daysRemaining: cls.daysLeft,
+            isQuarantined: Boolean(merged?.isQuarantined ?? merged?.IsQuarantined),
+            quantity: qty,
+          }),
+        }
+        deduped.set(dedupeKey, normalized)
+      }
+
+      const sorted = Array.from(deduped.values()).sort((a, b) => {
+        const da = a.daysLeft ?? 9999
+        const db = b.daysLeft ?? 9999
+        return da - db
+      })
+      setAlerts(sorted)
     } catch (error) {
-      showToast(error.message || 'Unable to load medicines.', 'error')
+      if (signal.aborted || error?.name === 'AbortError' || error?.name === 'CanceledError') return
+      setLoadError(error?.message || 'Unable to load expiry alerts.')
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let mounted = true
+    Promise.resolve().then(() => {
+      if (mounted) loadAlerts()
+    })
+    const onSync = () => loadAlerts()
+    const onStorage = (e) => {
+      if (e?.key && !['pms:inventory-sync-ts', 'workingPharmacyId', 'workingBranchId'].includes(e.key)) return
+      loadAlerts()
+    }
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        loadAlerts()
+      }
+    }
+    window.addEventListener('pms:medicines-updated', onSync)
+    window.addEventListener('pms:stock-updated', onSync)
+    window.addEventListener('storage', onStorage)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      mounted = false
+      abortRef.current?.abort()
+      window.removeEventListener('pms:medicines-updated', onSync)
+      window.removeEventListener('pms:stock-updated', onSync)
+      window.removeEventListener('storage', onStorage)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [loadAlerts])
+
+  async function handleQuarantineToggle(item) {
+    if (!item?.batchId) {
+      showToast('Batch ID is required by the backend to quarantine this batch.', 'error')
+      return
+    }
+    const nextState = !item.isQuarantined
+    const actionLabel = nextState ? 'quarantine' : 'release from quarantine'
+    if (!await confirmAction(`Are you sure you want to ${actionLabel} batch ${item.batchNumber} (${item.medicineName})?`)) return
+    try {
+      await quarantineInventoryBatch(item.batchId, { isActive: nextState })
+      showToast(`Batch ${item.batchNumber} ${nextState ? 'quarantined' : 'released'}.`, 'success')
+      window.dispatchEvent(new CustomEvent('pms:stock-updated'))
+      window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role: 'pharmacyAdmin' } }))
+      loadAlerts()
+    } catch (err) {
+      showToast(err?.message || 'Failed to update quarantine status.', 'error')
     }
   }
 
-  useEffect(() => {
-    loadAlerts()
-  }, [])
+  async function handleDispose(item) {
+    if (!item?.batchId) {
+      showToast('Batch ID is required by the backend to dispose this batch.', 'error')
+      return
+    }
+    if (!await confirmAction(`Dispose expired batch ${item.batchNumber} of ${item.medicineName} (${item.availableQuantity} units)?`)) return
+    try {
+      await disposeInventoryBatch(item.batchId, { reason: 'Expired batch disposal from Expiry Alerts' })
+      showToast(`Batch ${item.batchNumber} disposed.`, 'success')
+      window.dispatchEvent(new CustomEvent('pms:stock-updated'))
+      window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role: 'pharmacyAdmin' } }))
+      loadAlerts()
+    } catch (err) {
+      showToast(err?.message || 'Failed to dispose batch.', 'error')
+    }
+  }
 
-  // Counts for each tab
-  const nearCount = useMemo(() => allAlerts.filter((m) => m.daysLeft >= 0).length, [allAlerts])
-  const expiredCount = useMemo(() => allAlerts.filter((m) => m.daysLeft < 0).length, [allAlerts])
-  const totalCount = allAlerts.length
+  function handleAdjustInStock(item) {
+    const queryVal = item.batchNumber !== '—' ? item.batchNumber : item.medicineName
+    const view = item.statusCode === 'expired' ? 'expired' : 'near'
+    navigate(`/admin/stock?view=${view}&search=${encodeURIComponent(queryVal)}`)
+  }
 
-  // Filter by tab
-  const tabItems = useMemo(() => {
-    if (mode === 'near') return allAlerts.filter((m) => m.daysLeft >= 0)
-    if (mode === 'expired') return allAlerts.filter((m) => m.daysLeft < 0)
-    return allAlerts
-  }, [allAlerts, mode])
+  const pharmacyOptions = useMemo(() => {
+    const set = new Set(alerts.map((a) => a.pharmacyName).filter(Boolean))
+    return Array.from(set).sort()
+  }, [alerts])
 
-  // Filter by search & status dropdown
+  const branchOptions = useMemo(() => {
+    const set = new Set([
+      ...alerts.map((a) => a.branchName).filter(Boolean),
+      ...branches.map((b) => b?.name || b?.branchName || b?.BranchName).filter(Boolean),
+    ])
+    return Array.from(set).sort()
+  }, [alerts, branches])
+
+  const counts = useMemo(() => ({
+    total: alerts.length,
+    expired: alerts.filter((a) => a.daysLeft !== null && a.daysLeft < 0).length,
+    today: alerts.filter((a) => a.daysLeft === 0).length,
+    within7: alerts.filter((a) => a.daysLeft !== null && a.daysLeft >= 0 && a.daysLeft <= 7).length,
+    withinHorizon: alerts.filter((a) => a.daysLeft !== null && a.daysLeft >= 0 && a.daysLeft <= expiryHorizonDays).length,
+  }), [alerts, expiryHorizonDays])
+
   const filteredItems = useMemo(() => {
-    return tabItems.filter((item) => {
-      const name = String(item?.medicineName || item?.name || '').toLowerCase()
-      const batch = String(item?.batchNo || item?.batchNumber || item?.batchId || '').toLowerCase()
-      const query = search.toLowerCase()
-      const matchesSearch = name.includes(query) || batch.includes(query)
+    const medQ = medicineFilter.trim().toLowerCase()
+    const batchQ = batchFilter.trim().toLowerCase()
+    return alerts.filter((item) => {
+      if (pharmacyFilter !== 'all' && item.pharmacyName !== pharmacyFilter) return false
+      if (branchFilter !== 'all' && item.branchName !== branchFilter) return false
+      if (medQ && !`${item.medicineName} ${item.medicineCode}`.toLowerCase().includes(medQ)) return false
+      if (batchQ && !String(item.batchNumber || '').toLowerCase().includes(batchQ)) return false
+      if (fromDate && item.expiryDate !== '—' && item.expiryDate < fromDate) return false
+      if (toDate && item.expiryDate !== '—' && item.expiryDate > toDate) return false
 
-      const itemStatus = String(item?.status || '').toLowerCase()
-      const matchesStatus = statusFilter === 'all' || itemStatus.includes(statusFilter)
-
-      return matchesSearch && matchesStatus
+      if (statusFilter === 'expired') return item.daysLeft !== null && item.daysLeft < 0
+      if (statusFilter === 'expiring-today') return item.daysLeft === 0
+      if (statusFilter === 'within-7') return item.daysLeft !== null && item.daysLeft >= 0 && item.daysLeft <= 7
+      if (statusFilter === 'expiring-soon') return item.daysLeft !== null && item.daysLeft >= 0 && item.daysLeft <= expiryHorizonDays
+      return true
     })
-  }, [tabItems, search, statusFilter])
+  }, [alerts, pharmacyFilter, branchFilter, medicineFilter, batchFilter, fromDate, toDate, statusFilter, expiryHorizonDays])
 
-  function getStatusLabel(item) {
-    if (item?.daysLeft !== null && item?.daysLeft < 0) return 'Expired'
-    if (item?.daysLeft !== null && item?.daysLeft <= expiryHorizonDays) return 'Near Expiry'
-    return 'Safe'
+  function clearFilters() {
+    setFilterState({
+      searchKey: location.search || '',
+      statusFilter: 'all',
+      pharmacyFilter: 'all',
+      branchFilter: 'all',
+      medicineFilter: '',
+      batchFilter: '',
+      fromDate: '',
+      toDate: '',
+    })
   }
 
-  function getStatusClass(item) {
-    if (item?.daysLeft !== null && item?.daysLeft < 0) return 'expired'
-    if (item?.daysLeft !== null && item?.daysLeft <= expiryHorizonDays) return 'near-expiry'
-    return 'active'
-  }
+  const summaryCards = [
+    {
+      key: 'all',
+      label: 'Total Expiry Alerts',
+      value: counts.total,
+      sub: 'All active alert batches',
+      accent: '#0f766e',
+      bg: '#ccfbf1',
+    },
+    {
+      key: 'expired',
+      label: 'Expired Batches',
+      value: counts.expired,
+      sub: 'Critical — halt dispensing',
+      accent: '#dc2626',
+      bg: '#fee2e2',
+    },
+    {
+      key: 'expiring-today',
+      label: 'Expiring Today',
+      value: counts.today,
+      sub: 'Expires today',
+      accent: '#ea580c',
+      bg: '#ffedd5',
+    },
+    {
+      key: 'within-7',
+      label: 'Expiring Within 7 Days',
+      value: counts.within7,
+      sub: 'Immediate FEFO priority',
+      accent: '#d97706',
+      bg: '#fef3c7',
+    },
+    {
+      key: 'expiring-soon',
+      label: `Expiring Within ${expiryHorizonDays} Days`,
+      value: counts.withinHorizon,
+      sub: `Horizon: ${expiryHorizonDays}d`,
+      accent: '#0284c7',
+      bg: '#e0f2fe',
+    },
+  ]
 
   return (
-    <AdminLayout headerAction={<button className="page-heading-refresh"
+    <AdminLayout
+      headerAction={
+        <button
+          className="page-heading-refresh"
+          type="button"
+          onClick={loadAlerts}
+          disabled={loading}
+          style={{
+            height: '38px',
+            padding: '0 16px',
+            borderRadius: '8px',
+            border: '1px solid var(--pms-border, #cbd5e1)',
+            background: 'var(--pms-surface, #fff)',
+            color: 'var(--pms-text, #475569)',
+            fontWeight: 600,
+            fontSize: '13px',
+            cursor: loading ? 'not-allowed' : 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+          }}
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" fill="none" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+          </svg>
+          {loading ? 'Refreshing...' : 'Refresh'}
+        </button>
+      }
+      activeLabel="Expiry Alerts"
+      title="Expiry Alerts"
+      subtitle="Monitor expired and approaching-expiry medicine batches using live backend inventory."
+    >
+      <div className="expiry-summary-grid" aria-label="Expiry alert summary counts">
+        {summaryCards.map((card) => (
+          <button
+            key={card.key}
             type="button"
-            onClick={loadAlerts}
-            style={{
-              height: '38px',
-              padding: '0 16px',
-              borderRadius: '8px',
-              border: '1px solid var(--pms-border, #cbd5e1)',
-              background: 'var(--pms-surface, #fff)',
-              color: 'var(--pms-text, #475569)',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
+            className={`expiry-summary-card ${statusFilter === card.key ? 'is-active' : ''}`}
+            style={{ '--card-accent': card.accent }}
+            aria-pressed={statusFilter === card.key}
+            onClick={() => setStatusFilter(card.key)}
           >
-            <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" fill="none" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-            </svg>
-            Refresh
-          </button>} activeLabel="Expiry Alerts" title="Expiry Inventory" subtitle="Track medicines that are near expiry or already expired.">
-          <div className="expiry-tabs-card-grid" aria-label="Filter expiry alerts">
-            {/* Tab 1: All Expiry Alerts */}
-            <button
-              type="button"
-              className={`expiry-tab-card ${mode === 'alerts' ? 'active' : ''}`}
-              aria-pressed={mode === 'alerts'}
-              style={{ '--card-accent': 'var(--pms-accent-strong, #007d79)', '--card-bg': 'var(--pms-page-bg, #ecfbfa)', '--card-border': 'var(--pms-border, #c5ebe7)' }}
-              onClick={() => setMode('alerts')}
-            >
-              <div className="expiry-card-icon-wrap">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
-                  <line x1="12" y1="9" x2="12" y2="13" />
-                  <line x1="12" y1="17" x2="12.01" y2="17" />
-                </svg>
-              </div>
-              <div className="expiry-card-text">
-                <span>Expiry Alerts ({totalCount})</span>
-                <small>All near expiry &amp; expired</small>
-              </div>
-            </button>
-
-            {/* Tab 2: Near Expiry Only */}
-            <button
-              type="button"
-              className={`expiry-tab-card ${mode === 'near' ? 'active' : ''}`}
-              aria-pressed={mode === 'near'}
-              style={{ '--card-accent': 'var(--pms-accent-strong, #007d79)', '--card-bg': 'var(--pms-page-bg, #ecfbfa)', '--card-border': 'var(--pms-border, #c5ebe7)' }}
-              onClick={() => setMode('near')}
-            >
-              <div className="expiry-card-icon-wrap">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="10" />
-                  <polyline points="12 6 12 12 16 14" />
-                </svg>
-              </div>
-              <div className="expiry-card-text">
-                <span>Near Expiry ({nearCount})</span>
-                <small>Expiring within {expiryHorizonDays} days</small>
-              </div>
-            </button>
-
-            {/* Tab 3: Expired Only */}
-            <button
-              type="button"
-              className={`expiry-tab-card ${mode === 'expired' ? 'active' : ''}`}
-              aria-pressed={mode === 'expired'}
-              style={{ '--card-accent': 'var(--pms-accent-strong, #007d79)', '--card-bg': 'var(--pms-page-bg, #ecfbfa)', '--card-border': 'var(--pms-border, #c5ebe7)' }}
-              onClick={() => setMode('expired')}
-            >
-              <div className="expiry-card-icon-wrap">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-                  <line x1="16" y1="2" x2="16" y2="6" />
-                  <line x1="8" y1="2" x2="8" y2="6" />
-                  <line x1="3" y1="10" x2="21" y2="10" />
-                  <path d="m14 14-4 4m0-4 4 4" />
-                </svg>
-              </div>
-              <div className="expiry-card-text">
-                <span>Expired ({expiredCount})</span>
-                <small>Expired medicines only</small>
-              </div>
-            </button>
-          </div>
-
+            <div className="expiry-summary-icon" style={{ background: card.bg, color: card.accent }}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </div>
+            <div className="expiry-summary-copy">
+              <label>{card.label}</label>
+              <strong style={{ color: card.accent }}>{card.value}</strong>
+              <small>{card.sub}</small>
+            </div>
+          </button>
+        ))}
+      </div>
 
       <section className="branch-panel expiry-inventory-panel" style={{ borderColor: 'var(--pms-border, #c5ebe7)', borderTopColor: 'var(--pms-accent, #0bb5aa)' }}>
-        <div className="medicine-filters" style={{ display: 'flex', gap: '12px', alignItems: 'center', marginBottom: '16px' }}>
-          <div className="report-search-input-wrap" style={{ flex: 1, maxWidth: '320px', position: 'relative', display: 'flex', alignItems: 'center' }}>
-            <svg viewBox="0 0 24 24" aria-hidden="true" className="search-icon" style={{ position: 'absolute', left: '12px', width: '15px', height: '15px', stroke: 'var(--pms-muted, #94a3b8)', fill: 'none', strokeWidth: 2 }}>
-              <circle cx="11" cy="11" r="6" />
-              <path d="m16 16 4 4" />
-            </svg>
+        <div className="expiry-filter-bar" aria-label="Expiry alert filters">
+          <div className="expiry-filter-field">
+            <label htmlFor="exp-filter-pharmacy">Pharmacy</label>
+            <select id="exp-filter-pharmacy" value={pharmacyFilter} onChange={(e) => setPharmacyFilter(e.target.value)}>
+              <option value="all">All Pharmacies</option>
+              {pharmacyOptions.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          </div>
+          <div className="expiry-filter-field">
+            <label htmlFor="exp-filter-branch">Branch</label>
+            <select id="exp-filter-branch" value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)}>
+              <option value="all">All Branches</option>
+              {branchOptions.map((b) => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+          </div>
+          <div className="expiry-filter-field">
+            <label htmlFor="exp-filter-med">Medicine</label>
             <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search medicine, batch number..."
-              style={{ width: '100%', height: '38px', padding: '0 12px 0 36px', border: '1px solid var(--pms-border, #cbd5e1)', borderRadius: '8px', fontSize: '13px' }}
+              id="exp-filter-med"
+              type="search"
+              value={medicineFilter}
+              onChange={(e) => setMedicineFilter(e.target.value)}
+              placeholder="Name or code..."
             />
           </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            style={{ height: '38px', padding: '0 12px', border: '1px solid var(--pms-border, #cbd5e1)', borderRadius: '8px', fontSize: '13px', background: 'var(--pms-surface, #fff)', outline: 'none' }}
-          >
-            <option value="all">All Statuses</option>
-            <option value="near">Near Expiry</option>
-            <option value="expired">Expired</option>
-          </select>
+          <div className="expiry-filter-field">
+            <label htmlFor="exp-filter-batch">Batch Number</label>
+            <input
+              id="exp-filter-batch"
+              type="search"
+              value={batchFilter}
+              onChange={(e) => setBatchFilter(e.target.value)}
+              placeholder="Batch no..."
+            />
+          </div>
+          <div className="expiry-filter-field">
+            <label htmlFor="exp-filter-status">Expiry Status</label>
+            <select id="exp-filter-status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All Alerts</option>
+              <option value="expired">Expired</option>
+              <option value="expiring-today">Expiring Today</option>
+              <option value="within-7">Within 7 Days</option>
+              <option value="expiring-soon">Expiring Soon ({expiryHorizonDays}d)</option>
+            </select>
+          </div>
+          <div className="expiry-filter-field">
+            <label htmlFor="exp-filter-from">Expiry From</label>
+            <input id="exp-filter-from" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+          </div>
+          <div className="expiry-filter-field">
+            <label htmlFor="exp-filter-to">Expiry To</label>
+            <input id="exp-filter-to" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+          </div>
+          <div>
+            <button type="button" className="expiry-clear-btn" onClick={clearFilters}>
+              Clear Filters
+            </button>
+          </div>
         </div>
 
-        {loading ? (
-          <p style={{ padding: '20px 0', color: 'var(--pms-muted, #64748b)', fontSize: '14px' }}>Loading expiry alerts...</p>
+        {loadError ? (
+          <div className="expiry-error-banner" role="alert">
+            <span>{loadError}</span>
+            <button type="button" className="expiry-clear-btn" onClick={loadAlerts}>Retry</button>
+          </div>
+        ) : null}
+
+        {loading && !alerts.length ? (
+          <div className="expiry-skeleton-list" role="status" aria-label="Loading expiry alerts">
+            <div className="expiry-skeleton-row" />
+            <div className="expiry-skeleton-row" />
+            <div className="expiry-skeleton-row" />
+          </div>
         ) : (
           <div className="branch-table-wrap">
             <table className="branch-table">
               <thead>
                 <tr>
-                  <th>Medicine</th>
-                  <th>Batch</th>
-                  <th>Quantity</th>
+                  <th>Medicine Name</th>
+                  <th>Medicine Code</th>
+                  <th>Batch Number</th>
+                  <th>Pharmacy</th>
+                  <th>Branch</th>
+                  <th>Mfg Date</th>
                   <th>Expiry Date</th>
-                  <th>Days Left</th>
-                  <th>Status</th>
-                  <th style={{ width: '140px' }}>Actions</th>
+                  <th>Available Qty</th>
+                  <th>Days Remaining / Expired</th>
+                  <th>Affected Stock Value</th>
+                  <th>Expiry Status</th>
+                  <th>Recommended Action</th>
+                  <th style={{ width: '160px' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredItems.length ? (
-                  filteredItems.map((item, index) => (
-                    <tr key={getId(item, index)}>
+                  filteredItems.map((item) => (
+                    <tr
+                      key={item.key}
+                      className={item.statusCode === 'expired' ? 'expiry-row-critical' : item.statusCode === 'expiring-today' ? 'expiry-row-today' : undefined}
+                    >
                       <td>
-                        <div style={{ fontWeight: 600, color: 'var(--pms-text, #1e293b)' }}>
-                          {item?.medicineName || item?.name || '-'}
-                        </div>
+                        <div style={{ fontWeight: 700, color: 'var(--pms-text, #1e293b)' }}>{item.medicineName}</div>
                       </td>
+                      <td><code>{item.medicineCode}</code></td>
+                      <td><code>{item.batchNumber}</code></td>
+                      <td>{item.pharmacyName}</td>
+                      <td>{item.branchName}</td>
+                      <td>{item.manufactureDate}</td>
+                      <td>{item.expiryDate}</td>
+                      <td><strong>{item.availableQuantity}</strong></td>
                       <td>
-                        <code>{item?.batchNo || item?.batchNumber || item?.batchId || '-'}</code>
-                      </td>
-                      <td>{item?.quantity ?? 0}</td>
-                      <td>{formatDate(expiryOf(item))}</td>
-                      <td>
-                        <span style={{ fontWeight: 500, color: (item?.daysLeft ?? 30) < 0 ? '#ef4444' : '#f59e0b' }}>
-                          {formatDaysLeft(item?.daysLeft)}
+                        <span style={{ fontWeight: 600, color: item.daysLeft !== null && item.daysLeft < 0 ? '#dc2626' : '#c2410c' }}>
+                          {formatDaysRemainingLabel(item.daysLeft)}
                         </span>
                       </td>
+                      <td>{formatMoney(item.affectedValue)}</td>
                       <td>
-                        <span className={`branch-status ${getStatusClass(item)}`}>
-                          {getStatusLabel(item)}
+                        <span className={`expiry-status-pill is-${item.statusTone}`}>
+                          {item.statusCode === 'expired' ? 'Critical: Expired' : item.statusLabel}
                         </span>
                       </td>
+                      <td style={{ fontSize: '12px' }}>{item.recommendedAction}</td>
                       <td>
                         <RowActions
-                          itemName={getMedicineName(item)}
+                          itemName={item.medicineName}
                           onView={() => setViewingItem(item)}
-                          onEdit={() => handleEdit(item)}
-                          statusDisabled={true}
+                          onEdit={() => handleAdjustInStock(item)}
+                          statusDisabled={!item.batchId}
+                          isActive={!item.isQuarantined}
+                          onStatus={() => handleQuarantineToggle(item)}
                           onDelete={() => handleDispose(item)}
                         />
                       </td>
@@ -348,12 +662,12 @@ export default function ExpiryAlerts() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan="7" style={{ textAlign: 'center', padding: '40px 20px' }}>
+                    <td colSpan="13" style={{ textAlign: 'center', padding: '40px 20px' }}>
                       <div style={{ color: 'var(--pms-muted, #64748b)', fontSize: '15px', fontWeight: 600 }}>
-                        {mode === 'near' ? 'No near-expiry medicines found.' : mode === 'expired' ? 'No expired medicines found.' : 'No expiry alert medicines found.'}
+                        No expiry alerts match the selected filters.
                       </div>
                       <div style={{ color: 'var(--pms-muted, #94a3b8)', fontSize: '13px', marginTop: '4px' }}>
-                        All checkups complete.
+                        All active batches are outside the selected expiry filter window.
                       </div>
                     </td>
                   </tr>
@@ -365,44 +679,27 @@ export default function ExpiryAlerts() {
 
         {viewingItem && (
           <div className="stock-modal-overlay" onClick={() => setViewingItem(null)}>
-            <div className="stock-modal-container" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+            <div className="stock-modal-container" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '580px' }}>
               <div className="stock-modal-header">
                 <h2>Batch Expiry Details</h2>
                 <button type="button" className="stock-modal-close" onClick={() => setViewingItem(null)}>&times;</button>
               </div>
               <div className="stock-modal-body" style={{ padding: '20px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-                  <div>
-                    <label style={{ fontSize: '11px', color: 'var(--pms-muted, #64748b)', fontWeight: 600, textTransform: 'uppercase' }}>Medicine Name</label>
-                    <p style={{ margin: '4px 0 0', fontWeight: 700, color: 'var(--pms-text, #0f172a)', fontSize: '14px' }}>{getMedicineName(viewingItem)}</p>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', color: 'var(--pms-muted, #64748b)', fontWeight: 600, textTransform: 'uppercase' }}>Batch Number</label>
-                    <p style={{ margin: '4px 0 0', fontWeight: 700, color: 'var(--pms-text, #0f172a)', fontSize: '14px' }}><code>{viewingItem.batchNo || viewingItem.batchNumber || '-'}</code></p>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', color: 'var(--pms-muted, #64748b)', fontWeight: 600, textTransform: 'uppercase' }}>Quantity Remaining</label>
-                    <p style={{ margin: '4px 0 0', fontWeight: 700, color: 'var(--pms-text, #0f172a)', fontSize: '14px' }}>{viewingItem.quantity ?? stockOf(viewingItem)} units</p>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', color: 'var(--pms-muted, #64748b)', fontWeight: 600, textTransform: 'uppercase' }}>Expiry Date</label>
-                    <p style={{ margin: '4px 0 0', fontWeight: 700, color: '#ef4444', fontSize: '14px' }}>{formatDate(expiryOf(viewingItem))}</p>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', color: 'var(--pms-muted, #64748b)', fontWeight: 600, textTransform: 'uppercase' }}>Days Remaining</label>
-                    <p style={{ margin: '4px 0 0', fontWeight: 700, color: (viewingItem.daysLeft ?? 30) < 0 ? '#ef4444' : '#f59e0b', fontSize: '14px' }}>
-                      {formatDaysLeft(viewingItem.daysLeft)}
-                    </p>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', color: 'var(--pms-muted, #64748b)', fontWeight: 600, textTransform: 'uppercase' }}>Status</label>
-                    <p style={{ margin: '4px 0 0', fontWeight: 700, fontSize: '14px' }}>{getStatusLabel(viewingItem)}</p>
-                  </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '14px' }}>
+                  <div><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Medicine</label><p style={{ margin: '4px 0 0', fontWeight: 700 }}>{viewingItem.medicineName} ({viewingItem.medicineCode})</p></div>
+                  <div><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Batch Number</label><p style={{ margin: '4px 0 0', fontWeight: 700 }}><code>{viewingItem.batchNumber}</code></p></div>
+                  <div><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Pharmacy &amp; Branch</label><p style={{ margin: '4px 0 0' }}>{viewingItem.pharmacyName} · {viewingItem.branchName}</p></div>
+                  <div><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Available Quantity</label><p style={{ margin: '4px 0 0', fontWeight: 700 }}>{viewingItem.availableQuantity} units</p></div>
+                  <div><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Manufacturing Date</label><p style={{ margin: '4px 0 0' }}>{viewingItem.manufactureDate}</p></div>
+                  <div><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Expiry Date</label><p style={{ margin: '4px 0 0', fontWeight: 700, color: '#dc2626' }}>{viewingItem.expiryDate}</p></div>
+                  <div><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Timeline</label><p style={{ margin: '4px 0 0', fontWeight: 700 }}>{formatDaysRemainingLabel(viewingItem.daysLeft)}</p></div>
+                  <div><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Affected Stock Value</label><p style={{ margin: '4px 0 0', fontWeight: 700 }}>{formatMoney(viewingItem.affectedValue)}</p></div>
+                  <div style={{ gridColumn: '1 / -1' }}><label style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Recommended Action</label><p style={{ margin: '4px 0 0', fontWeight: 600 }}>{viewingItem.recommendedAction}</p></div>
                 </div>
               </div>
               <div className="stock-modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', padding: '14px 20px', borderTop: '1px solid var(--pms-border, #e2e8f0)' }}>
                 <button type="button" className="stock-btn stock-btn-secondary" onClick={() => setViewingItem(null)}>Close</button>
-                <button type="button" className="stock-btn stock-btn-primary" onClick={() => { const it = viewingItem; setViewingItem(null); handleEdit(it) }}>Adjust in Stock &rarr;</button>
+                <button type="button" className="stock-btn stock-btn-primary" onClick={() => { const it = viewingItem; setViewingItem(null); handleAdjustInStock(it) }}>Adjust in Stock &rarr;</button>
               </div>
             </div>
           </div>

@@ -271,6 +271,8 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   }
 
   window.addEventListener('focus', handleVisibility)
+  window.addEventListener('pms:medicines-updated', handleVisibility)
+  window.addEventListener('pms:stock-updated', handleVisibility)
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', handleVisibility)
   }

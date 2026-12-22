@@ -349,63 +349,106 @@ img {
   height: auto !important;
 }
 
-/* 8. Global Action Buttons styling matching the reference image */
+/* 8. Global Action Buttons styling (theme-aware & semantic, no !important overrides) */
 .admin-action-group,
 .pharmacist-actions {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: flex-start !important;
-  gap: 8px !important;
-  flex-wrap: nowrap !important;
-  width: auto !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  flex-wrap: nowrap;
+  width: auto;
 }
 
 .admin-action-button {
-  width: 32px !important;
-  height: 32px !important;
-  border: 1px solid #dbeafe !important;
-  border-radius: 9px !important;
-  background: #f0f7ff !important;
-  color: #2563eb !important;
-  cursor: pointer !important;
-  display: grid !important;
-  place-items: center !important;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
-  padding: 0 !important;
-  flex: 0 0 auto !important;
+  width: var(--btn-icon-btn-size, 32px);
+  height: var(--btn-icon-btn-size, 32px);
+  border: 1px solid var(--pms-border, #dbeafe);
+  border-radius: var(--btn-radius-sm, 8px);
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 10%, var(--pms-surface, #ffffff));
+  color: var(--pms-accent-strong, #007d79);
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  transition: var(--btn-transition, all 0.16s ease);
+  padding: 0;
+  flex: 0 0 auto;
 }
 
 .admin-action-button svg {
-  width: 14px !important;
-  height: 14px !important;
-  stroke: currentColor !important;
-  fill: none !important;
-  stroke-width: 2 !important;
-  stroke-linecap: round !important;
-  stroke-linejoin: round !important;
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.admin-action-button:hover {
-  background: #e0f2fe !important;
-  border-color: #7dd3fc !important;
-  color: #0369a1 !important;
-  transform: translateY(-1px) !important;
-  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.08) !important;
+.admin-action-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 18%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 18%, transparent);
 }
 
-/* Danger / Delete specific style */
+.admin-action-button.view {
+  color: var(--btn-info-text, #0369a1);
+  background: var(--btn-info-soft, #e0f2fe);
+  border-color: var(--btn-info-border, #bae6fd);
+}
+
+.admin-action-button.view:hover:not(:disabled) {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
+}
+
+.admin-action-button.edit {
+  color: var(--btn-success-text, #047857);
+  background: var(--btn-success-soft, #ecfdf5);
+  border-color: var(--btn-success-border, #a7f3d0);
+}
+
+.admin-action-button.edit:hover:not(:disabled) {
+  background: var(--btn-success-hover, #059669);
+  border-color: var(--btn-success-hover, #059669);
+  color: #ffffff;
+}
+
+.admin-action-button.assign {
+  color: var(--btn-warning-text, #b45309);
+  background: var(--btn-warning-soft, #fffbeb);
+  border-color: var(--btn-warning-border, #fde68a);
+}
+
+.admin-action-button.assign:hover:not(:disabled) {
+  background: var(--btn-warning, #f59e0b);
+  border-color: var(--btn-warning-hover, #d97706);
+  color: #1f2937;
+}
+
+/* Danger / Delete specific style (always red across all themes) */
 .admin-action-button.danger {
-  color: #ef4444 !important;
-  background: #fef2f2 !important;
-  border-color: #fee2e2 !important;
+  color: var(--btn-danger-text, #dc2626);
+  background: var(--btn-danger-soft, #fef2f2);
+  border-color: var(--btn-danger-border, #fecaca);
 }
 
-.admin-action-button.danger:hover {
-  background: #fee2e2 !important;
-  border-color: #fecaca !important;
-  color: #dc2626 !important;
-  transform: translateY(-1px) !important;
-  box-shadow: 0 4px 10px rgba(239, 68, 68, 0.08) !important;
+.admin-action-button.danger:hover:not(:disabled) {
+  background: var(--btn-danger-hover, #dc2626);
+  border-color: var(--btn-danger-hover, #dc2626);
+  color: #ffffff;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(220, 38, 38, 0.22);
+}
+
+.admin-action-button:disabled {
+  opacity: var(--btn-disabled-opacity, 0.55);
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
 }
 
 /* 9. Expiry alert status badges */

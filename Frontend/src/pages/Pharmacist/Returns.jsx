@@ -4,7 +4,6 @@ import { FiPlus, FiRefreshCw, FiRotateCcw, FiTrash2 } from 'react-icons/fi'
 import { getPatientCompleteHistory, getBill, pharmacistReturnsApi } from '../../config/api'
 import PharmacistLayout from './PharmacistLayout'
 import { useToast } from '../../components/ToastProvider'
-import { confirmAction } from '../../components/confirmAction'
 import {
   extractPatientDetailsFromLookup,
   formatConditionLabel,
@@ -23,6 +22,9 @@ import {
 } from './returnsModel'
 import { getPharmacistDashboardPreferences } from './Settings/pharmacistSettingsStorage'
 import './Returns.css'
+import ReturnSecondCheck from './ReturnSecondCheck'
+import { assertReturnBillSettled } from './returnBillSettlement'
+import { returnActionTarget, returnSubmissionNotice, returnCapabilities, canManageReturn } from './returnStockUpdate'
 
 function isAbortError(err) {
   return (
@@ -62,6 +64,8 @@ function classifyError(err, fallback = 'An unexpected error occurred.') {
 export default function Returns() {
   const { showToast } = useToast()
   const [tab, setTab] = useState('new')
+  const [reviewReturn, setReviewReturn] = useState(null)
+  const [capabilities, setCapabilities] = useState({ canApprove: false, canCancel: false })
   const [inventory, setInventory] = useState([])
   const [batches, setBatches] = useState({})
   const [batchErrors, setBatchErrors] = useState({})
@@ -139,6 +143,7 @@ export default function Returns() {
         const data = await pharmacistReturnsApi.options({ force })
         if (!active) return
         const parsed = parseReturnOptions(data)
+        setCapabilities(current => returnCapabilities(data, current))
         setReturnReasons(parsed.reasons)
         setConditions(parsed.conditions)
         if (parsed.conditions.length > 0) {
@@ -184,6 +189,7 @@ export default function Returns() {
         )
         if (!active) return
         const items = returnList(response)
+        setCapabilities(current => returnCapabilities(response, current))
         setHistory(items)
         const total =
           response?.totalCount ??
@@ -220,6 +226,7 @@ export default function Returns() {
         { force }
       )
       const items = returnList(response)
+      setCapabilities(current => returnCapabilities(response, current))
       setHistory(items)
       const total =
         response?.totalCount ??
@@ -248,6 +255,7 @@ export default function Returns() {
     try {
       const data = await pharmacistReturnsApi.options({ force: true })
       const parsed = parseReturnOptions(data)
+      setCapabilities(current => returnCapabilities(data, current))
       setReturnReasons(parsed.reasons)
       setConditions(parsed.conditions)
       if (parsed.conditions.length > 0) {
@@ -327,9 +335,10 @@ export default function Returns() {
     try {
       const [response, detailsResponse] = await Promise.all([
         pharmacistReturnsApi.billItems(billNum, { signal: controller.signal }),
-        getBill(billNum, { signal: controller.signal }).catch(() => null),
+        getBill(billNum, { signal: controller.signal, cache: 'no-store', dedupe: false, maxRetries: 0 }).catch(() => null),
       ])
       if (controller.signal.aborted) return
+      assertReturnBillSettled(detailsResponse, response)
       const details = detailsResponse?.data?.bill || detailsResponse?.data || detailsResponse?.bill || detailsResponse || {}
       const detailLines = returnList(details)
       const grandTotal = Number(details.grandTotal ?? details.GrandTotal)
@@ -605,19 +614,19 @@ export default function Returns() {
     setBusy(true)
 
     try {
-      await pharmacistReturnsApi.createPatientReturn(payload)
+      // Payment may have changed since the original lookup. Fail closed if
+      // the server cannot confirm settlement; never create a pending return.
+      assertReturnBillSettled(await getBill(Number(payload.billId), { cache: 'no-store', dedupe: false, maxRetries: 0 }))
+      const response = await pharmacistReturnsApi.createPatientReturn(payload)
+      const submissionNotice = returnSubmissionNotice(response)
       changeLines((curr) => curr.map((row) => ({ ...row, completed: true, error: '' })))
-      const anyRestocked = payload.medicines.some((m) => m.condition === 'EligibleForRestocking')
-      setNotice(
-        anyRestocked
-          ? 'Return recorded successfully. Eligible medicines were submitted for restocking; damaged or expired medicines remain separate.'
-          : 'Return recorded successfully.'
-      )
+      setNotice(submissionNotice)
       showToast('Medicine return recorded successfully.')
 
       pharmacistReturnsApi.clearHistoryCache?.()
       setHistoryLoaded(false)
       historyLoadedRef.current = false
+      setTab('history')
 
       window.dispatchEvent(new CustomEvent('pms:medicine-returns-updated'))
       window.dispatchEvent(new CustomEvent('pms:medicines-updated'))
@@ -633,34 +642,49 @@ export default function Returns() {
     }
   }
 
-  async function historyAction(row, action) {
-    const id = row.returnId ?? row.id ?? row._id
-    if (id == null || working.current) return
-    if (
-      action === 'approve' &&
-      !(await confirmAction(
-        'Confirm the batch, expiry, and packaging have been inspected. Approve this return and add the returned quantity to stock?',
-        { title: 'Approve & Restock', confirmLabel: 'Approve & Restock' }
-      ))
-    )
+  async function historyAction(row, action, inspection = null) {
+    if (working.current) return
+    if (!canManageReturn(capabilities, row, action)) {
+      setError('Your account is not authorized for this return action. Ask your Pharmacy Admin to review the return or grant the required permission.')
       return
+    }
+    if (action === 'approve' && inspection?.secondCheck?.confirmed !== true) {
+      setError('Complete the second inspection before approving this return.')
+      return false
+    }
     working.current = true
     setBusy(true)
     setError('')
     try {
+      const target = returnActionTarget(row)
       if (action === 'approve') {
-        await pharmacistReturnsApi.approve(id, { restock: true })
+        assertReturnBillSettled(await getBill(Number(row.billId), { cache: 'no-store', dedupe: false, maxRetries: 0 }))
+        const response = target.request
+          ? await pharmacistReturnsApi.approveHistoryItem(target.id, inspection)
+          : await pharmacistReturnsApi.approve(target.id, inspection)
+        if (response?.success === false || response?.data?.success === false) throw new Error(response?.message || response?.data?.message || 'Approval failed. Stock was not confirmed.')
       } else {
-        await pharmacistReturnsApi.cancel(id)
+        if (target.request) await pharmacistReturnsApi.cancelHistoryItem(target.id)
+        else await pharmacistReturnsApi.cancel(target.id)
       }
       pharmacistReturnsApi.clearHistoryCache?.()
       await loadHistoryDirect(historyPage, true)
-      showToast(action === 'approve' ? 'Return approved for restocking.' : 'Return cancelled.')
+      showToast(action === 'approve' ? 'Return approved. Refreshing server stock; only eligible medicines are restocked.' : 'Return cancelled.')
+      if (action === 'approve') {
+        setNotice('Return approved. Open Medicines to check the latest server stock. If it is unchanged, the backend stock transaction needs verification.')
+        try { localStorage.setItem('pms:inventory-refresh', String(Date.now())) } catch { /* Current-tab events still refresh inventory. */ }
+      }
       window.dispatchEvent(new CustomEvent('pms:medicine-returns-updated'))
       window.dispatchEvent(new CustomEvent('pms:medicines-updated'))
       window.dispatchEvent(new CustomEvent('pms:stock-updated'))
+      return true
     } catch (failure) {
-      setError(failure.message)
+      if (Number(failure.status ?? failure.statusCode) === 403) {
+        const key = action === 'approve' ? 'canApprove' : 'canCancel'
+        setCapabilities(current => ({ ...current, [key]: false }))
+        setError('The server denied this return action. Ask your Pharmacy Admin to approve it or enable the required Returns permission. Your pending return remains saved.')
+      } else setError(failure.message)
+      return false
     } finally {
       working.current = false
       setBusy(false)
@@ -670,10 +694,11 @@ export default function Returns() {
   return (
     <PharmacistLayout activeLabel="Returns">
       <div className="pr-returns">
+        {reviewReturn ? <ReturnSecondCheck row={reviewReturn} canApprove={canManageReturn(capabilities, reviewReturn, 'approve')} onClose={() => setReviewReturn(null)} onApprove={inspection => historyAction(reviewReturn, 'approve', inspection)} /> : null}
         <header className="pr-heading">
           <div>
             <h1>Medicine Returns</h1>
-            <p>Record tablets returned by a customer or patient and add approved quantities back to medicine stock.</p>
+              <p>Returns require a fully settled purchase bill. Pending or partially paid bills cannot be returned or restocked.</p>
           </div>
           <button type="button" disabled={optionsLoading || historyLoading || busy} onClick={handleRefresh}>
             <FiRefreshCw />Refresh
@@ -707,6 +732,7 @@ export default function Returns() {
 
         {error ? <p className="pr-error" role="alert">{error}</p> : null}
         {notice ? <p className="pr-notice" role="status">{notice}</p> : null}
+        {tab === 'history' && !capabilities.canApprove ? <div className="pr-notice" role="status"><p>Your returns remain pending until an authorized user approves them. Stock increases only after eligible medicines are approved.</p><p>Ask your Pharmacy Admin to review the request or enable approval for your account. This server currently restricts request approval to Admins unless its access policy is updated.</p><button type="button" disabled={optionsLoading || busy} onClick={retryOptions}>Check approval access</button></div> : null}
 
         {tab === 'new' ? (
           <form className="pr-card" onSubmit={submit}>
@@ -820,7 +846,7 @@ export default function Returns() {
                     <small className="pr-error" role="alert">{billStatus.error}</small>
                   ) : billStatus.verified ? (
                     <small className="pr-success">
-                      Bill verified for this branch.{billStatus.patientName ? ` Patient: ${billStatus.patientName}` : ''}
+                      Bill fully paid and verified for this branch.{billStatus.patientName ? ` Patient: ${billStatus.patientName}` : ''}
                     </small>
                   ) : null}
                 </label>
@@ -932,7 +958,7 @@ export default function Returns() {
               ) : null}
 
               <div className="pr-table-scroll">
-                <table>
+                <table className="pr-return-lines">
                   <thead>
                     <tr>
                       <th>Medicine Name *</th>
@@ -968,7 +994,7 @@ export default function Returns() {
                                 if ((match?.id || '') !== row.medicineId) selectMedicine(row.key, match?.id || '')
                               }}
                             />
-                            {!row.returnId && medicineSearch[row.key] && <div role="listbox" aria-label="Eligible medicines">{medicines.filter((medicine) => returnMedicineLabel(medicine).toLowerCase().includes((medicineSearch[row.key] || '').toLowerCase())).slice(0, 8).map((medicine) => <button type="button" role="option" aria-selected={row.medicineId === medicine.id} key={medicine.id} onMouseDown={(event) => event.preventDefault()} onClick={() => { selectMedicine(row.key, medicine.id); setMedicineSearch((current) => ({ ...current, [row.key]: returnMedicineLabel(medicine) })) }}>{returnMedicineLabel(medicine)}{medicine.returnableQuantity != null ? ` ? Returnable: ${medicine.returnableQuantity}` : ''}</button>)}</div>}
+                            {!row.returnId && !row.medicineId && medicineSearch[row.key] && <div className="pr-medicine-options" role="listbox" aria-label="Eligible medicines">{medicines.filter((medicine) => returnMedicineLabel(medicine).toLowerCase().includes((medicineSearch[row.key] || '').toLowerCase())).slice(0, 8).map((medicine) => <button type="button" role="option" aria-selected={row.medicineId === medicine.id} key={medicine.id} onMouseDown={(event) => event.preventDefault()} onClick={() => { selectMedicine(row.key, medicine.id); setMedicineSearch((current) => ({ ...current, [row.key]: returnMedicineLabel(medicine) })) }}>{returnMedicineLabel(medicine)}{medicine.returnableQuantity != null ? ` · Returnable: ${medicine.returnableQuantity}` : ''}</button>)}</div>}
                             {row.error ? <small className="pr-error">{row.error}</small> : null}
                           </td>
                           <td>
@@ -1179,9 +1205,9 @@ export default function Returns() {
                       return (
                         <tr key={row.returnId ?? row.id ?? index}>
                           <td>{row.returnId ?? row.id ?? '—'}</td>
-                          <td translate="no">{row.patientName || '—'}</td>
+                          <td translate="no">{row.patientName || row.patient || '—'}</td>
                           <td>{row.billId || '—'}</td>
-                          <td translate="no">{row.medicineName ?? row.medicine?.name ?? '—'}</td>
+                          <td translate="no">{row.medicineName ?? (typeof row.medicine === 'string' ? row.medicine : row.medicine?.name) ?? '—'}</td>
                           <td>{row.quantity ?? row.returnQuantity ?? '—'}</td>
                           <td>
                             <span className={`pr-status ${pending ? 'is-pending' : ''}`}>{status}</span>
@@ -1189,15 +1215,16 @@ export default function Returns() {
                           <td>
                             <div className="pr-row-actions">
                               {pending && !held ? (
-                                <button type="button" disabled={busy} onClick={() => historyAction(row, 'approve')}>
-                                  Approve & Restock
+                                <button type="button" disabled={busy} onClick={() => setReviewReturn(row)}>
+                                  Second Check & Approve
                                 </button>
                               ) : null}
-                              {pending ? (
+                              {pending && canManageReturn(capabilities, row, 'cancel') ? (
                                 <button type="button" disabled={busy} onClick={() => historyAction(row, 'cancel')}>
                                   Cancel
                                 </button>
                               ) : null}
+                              {pending && !canManageReturn(capabilities, row, 'approve') ? <small>Awaiting authorized approval</small> : null}
                             </div>
                           </td>
                         </tr>

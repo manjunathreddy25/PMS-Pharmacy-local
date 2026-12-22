@@ -498,47 +498,44 @@
 }
 
 /* --------------------------------------------------------------------------
-   Buttons System (Standardized across all Admin screens)
+   Buttons System (Standardized & Theme-Aware across all Admin screens)
    -------------------------------------------------------------------------- */
 
 /* Primary Buttons */
 .btn-primary,
 .med-btn-primary,
 .btn-create-sale,
-.branch-panel-heading button,
-.pharmacist-panel .branch-panel-heading button,
 .sa-btn-primary,
 .admin-btn-primary,
 button.btn-primary {
-  background: #2563eb !important;
-  color: #ffffff !important;
-  border: 1px solid #2563eb !important;
-  border-radius: 9px !important;
-  font-weight: 600 !important;
-  font-size: 13px !important;
-  padding: 8px 16px !important;
-  cursor: pointer !important;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.2) !important;
-  transition: all 0.16s ease !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  gap: 6px !important;
-  text-decoration: none !important;
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
+  color: #ffffff;
+  border: 1px solid var(--pms-accent, #0bb5aa);
+  border-radius: var(--btn-radius-md, 9px);
+  font-weight: var(--btn-font-weight, 600);
+  font-size: var(--btn-font-size-md, 13px);
+  min-height: var(--btn-height-md, 38px);
+  padding: 0 16px;
+  cursor: pointer;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 22%, transparent);
+  transition: var(--btn-transition, all 0.16s ease);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  text-decoration: none;
+  white-space: nowrap;
 }
 
-.btn-primary:hover,
-.med-btn-primary:hover,
-.btn-create-sale:hover,
-.branch-panel-heading button:hover,
-.pharmacist-panel .branch-panel-heading button:hover,
-.sa-btn-primary:hover,
-.admin-btn-primary:hover,
-button.btn-primary:hover {
-  background: #1d4ed8 !important;
-  border-color: #1d4ed8 !important;
-  transform: translateY(-1px) !important;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28) !important;
+.btn-primary:hover:not(:disabled),
+.med-btn-primary:hover:not(:disabled),
+.btn-create-sale:hover:not(:disabled),
+.sa-btn-primary:hover:not(:disabled),
+.admin-btn-primary:hover:not(:disabled),
+button.btn-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px color-mix(in srgb, var(--pms-accent, #0bb5aa) 30%, transparent);
 }
 
 /* Secondary / Ghost / View All Buttons */
@@ -548,32 +545,34 @@ button.btn-primary:hover {
 .sa-btn-secondary,
 .btn-view-all,
 button.btn-secondary {
-  border: 1px solid #e2e8f0 !important;
-  border-radius: 8px !important;
-  background: #ffffff !important;
-  color: #0f172a !important;
-  font-size: 13px !important;
-  font-weight: 600 !important;
-  padding: 6px 14px !important;
-  cursor: pointer !important;
-  transition: all 0.16s ease !important;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02) !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  gap: 6px !important;
-  text-decoration: none !important;
+  border: 1px solid var(--pms-border, #cbd5e1);
+  border-radius: var(--btn-radius-md, 9px);
+  background: var(--pms-surface, #ffffff);
+  color: var(--pms-text, #0f172a);
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
+  min-height: var(--btn-height-md, 38px);
+  padding: 0 14px;
+  cursor: pointer;
+  transition: var(--btn-transition, all 0.16s ease);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  text-decoration: none;
+  white-space: nowrap;
 }
 
-.btn-secondary:hover,
-.med-btn-secondary:hover,
-.btn-table-action:hover,
-.sa-btn-secondary:hover,
-.btn-view-all:hover,
-button.btn-secondary:hover {
-  background: #f8fafc !important;
-  border-color: #cbd5e1 !important;
-  color: #0f172a !important;
+.btn-secondary:hover:not(:disabled),
+.med-btn-secondary:hover:not(:disabled),
+.btn-table-action:hover:not(:disabled),
+.sa-btn-secondary:hover:not(:disabled),
+.btn-view-all:hover:not(:disabled),
+button.btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
 }
 
 /* Search & Toolbar Buttons */
@@ -622,56 +621,59 @@ button.btn-secondary:hover {
 .super-admin-action-button,
 .table-action-btn,
 .branch-action-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
+  width: var(--btn-icon-btn-size, 32px);
+  height: var(--btn-icon-btn-size, 32px);
+  border-radius: var(--btn-radius-sm, 8px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid transparent;
+  border: 1px solid var(--pms-border, transparent);
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 10%, var(--pms-surface, #ffffff));
+  color: var(--pms-accent-strong, #007d79);
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: var(--btn-transition, all 0.16s ease);
   font-size: 13px;
   box-sizing: border-box;
+  padding: 0;
 }
 
 .action-btn.view,
 .super-admin-action-button.view {
-  background: #eff6ff;
-  color: #2563eb;
-  border-color: #dbeafe;
+  background: var(--btn-info-soft, #eff6ff);
+  color: var(--btn-info-text, #0369a1);
+  border-color: var(--btn-info-border, #bae6fd);
 }
-.action-btn.view:hover,
-.super-admin-action-button.view:hover {
-  background: #2563eb;
+.action-btn.view:hover:not(:disabled),
+.super-admin-action-button.view:hover:not(:disabled) {
+  background: #0284c7;
   color: #ffffff;
-  border-color: #2563eb;
+  border-color: #0284c7;
 }
 
 .action-btn.edit,
 .super-admin-action-button.edit {
-  background: #ecfdf5;
-  color: #059669;
-  border-color: #a7f3d0;
+  background: var(--btn-success-soft, #ecfdf5);
+  color: var(--btn-success-text, #047857);
+  border-color: var(--btn-success-border, #a7f3d0);
 }
-.action-btn.edit:hover,
-.super-admin-action-button.edit:hover {
-  background: #059669;
+.action-btn.edit:hover:not(:disabled),
+.super-admin-action-button.edit:hover:not(:disabled) {
+  background: var(--btn-success-hover, #059669);
   color: #ffffff;
-  border-color: #059669;
+  border-color: var(--btn-success-hover, #059669);
 }
 
 .action-btn.danger,
 .super-admin-action-button.danger {
-  background: #fef2f2;
-  color: #dc2626;
-  border-color: #fecaca;
+  background: var(--btn-danger-soft, #fef2f2);
+  color: var(--btn-danger-text, #dc2626);
+  border-color: var(--btn-danger-border, #fecaca);
 }
-.action-btn.danger:hover,
-.super-admin-action-button.danger:hover {
-  background: #dc2626;
+.action-btn.danger:hover:not(:disabled),
+.super-admin-action-button.danger:hover:not(:disabled) {
+  background: var(--btn-danger-hover, #dc2626);
   color: #ffffff;
-  border-color: #dc2626;
+  border-color: var(--btn-danger-hover, #dc2626);
 }
 
 /* --------------------------------------------------------------------------
@@ -1279,20 +1281,18 @@ button.btn-secondary:hover {
 }
 .pharmacist-load-error { color: #b91c1c; font-size: 13px; }
 
-/* Pharmacist toolbar interactions use soft tints of the selected theme. */
-[data-pms-theme] .branch-admin-page .pharmacist-header-actions button:hover:not(:disabled),
-[data-pms-theme] .branch-admin-page .pharmacist-header-actions button:focus-visible {
-  background: color-mix(in srgb, var(--pms-accent) 12%, var(--pms-surface)) !important;
-  color: var(--pms-accent-strong) !important;
-  border-color: var(--pms-accent) !important;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--pms-accent) 14%, transparent) !important;
-  transform: none !important;
+/* Pharmacist toolbar interactions: only soft-tint non-primary, non-danger buttons */
+[data-pms-theme] .branch-admin-page .pharmacist-header-actions button:not(.btn-primary):not(.btn-primary-global):not(.sa-btn-primary):not(.pms-btn-primary):not(.pms-btn-danger):not(.pms-btn-success):hover:not(:disabled),
+[data-pms-theme] .branch-admin-page .pharmacist-header-actions button:not(.btn-primary):not(.btn-primary-global):not(.sa-btn-primary):not(.pms-btn-primary):not(.pms-btn-danger):not(.pms-btn-success):focus-visible {
+  background: color-mix(in srgb, var(--pms-accent) 12%, var(--pms-surface));
+  color: var(--pms-accent-strong);
+  border-color: var(--pms-accent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--pms-accent) 14%, transparent);
 }
-[data-pms-theme] .branch-admin-page .pharmacist-header-actions button:active:not(:disabled) {
-  background: color-mix(in srgb, var(--pms-accent) 20%, var(--pms-surface)) !important;
-  color: var(--pms-accent-strong) !important;
-  border-color: var(--pms-accent) !important;
-  transform: none !important;
+[data-pms-theme] .branch-admin-page .pharmacist-header-actions button:not(.btn-primary):not(.btn-primary-global):not(.sa-btn-primary):not(.pms-btn-primary):not(.pms-btn-danger):not(.pms-btn-success):active:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent) 20%, var(--pms-surface));
+  color: var(--pms-accent-strong);
+  border-color: var(--pms-accent);
 }
 
 /* Refresh actions belong at the far right of the page heading. */
@@ -1531,11 +1531,11 @@ button.btn-secondary:hover {
   .med-catalogue-header .med-btn,
   .report-results-header button
 ) {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  min-height: 48px !important;
-  margin: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--btn-height-md, 40px);
+  margin: 0;
   flex: 0 0 auto;
 }
 

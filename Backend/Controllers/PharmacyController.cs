@@ -2,6 +2,7 @@ using AuthDemo.Data;
 using AuthDemo.Models;
 using AuthDemo.DTOs;
 using AuthDemo.Helpers;
+using AuthDemo.Services;
 using AuthDemo.Services.Interfaces;
 
 using Microsoft.AspNetCore.Authorization;
@@ -18,15 +19,21 @@ public class PharmacyController : PharmacyApiControllerBase
     private readonly IPharmacyService _pharmacyService;
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly SubscriptionEntitlementService _entitlementService;
+    private readonly IPharmacyRealtimeNotifier? _realtime;
 
     public PharmacyController(
         IPharmacyService pharmacyService,
         AppDbContext db,
-        PharmacyPermissionChecker permissionChecker)
+        PharmacyPermissionChecker permissionChecker,
+        SubscriptionEntitlementService entitlementService,
+        IPharmacyRealtimeNotifier? realtime = null)
     {
         _pharmacyService = pharmacyService;
         _db = db;
         _permissionChecker = permissionChecker;
+        _entitlementService = entitlementService;
+        _realtime = realtime;
     }
 
     // =====================================================
@@ -725,6 +732,9 @@ public class PharmacyController : PharmacyApiControllerBase
                         idempotencyKey,
                         UserId);
 
+            if (_realtime != null)
+                try { await _realtime.PublishReportsChangedAsync(PharmacyId, BranchId, new[] { "sales", "bills", "reports" }); } catch { }
+
             return Ok(new
             {
                 Success = true,
@@ -1319,6 +1329,10 @@ public class PharmacyController : PharmacyApiControllerBase
                         "No active pharmacy is assigned to this Pharmacy Admin."
                 });
         }
+
+        var limitError = await _entitlementService.CheckBranchLimitAsync(PharmacyId);
+        if (limitError != null)
+            return limitError;
 
         var branchName =
             dto.Name?.Trim() ?? string.Empty;

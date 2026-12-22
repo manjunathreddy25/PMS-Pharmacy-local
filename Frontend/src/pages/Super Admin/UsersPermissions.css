@@ -198,53 +198,55 @@
 }
 
 .permissions-page .permissions-icon-button {
-	width: 31px;
-	height: 31px;
+	width: var(--btn-icon-btn-size, 32px);
+	height: var(--btn-icon-btn-size, 32px);
 	margin-right: 0;
-	border-color: #d7e6fb;
-	border-radius: 8px;
-	background: var(--permissions-blue-soft);
-	color: var(--permissions-blue);
-	transition: transform 0.18s ease, background 0.18s ease;
+	border: 1px solid var(--pms-border, #d7e6fb);
+	border-radius: var(--btn-radius-sm, 8px);
+	background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 10%, var(--pms-surface, #ffffff));
+	color: var(--pms-accent-strong, #007d79);
+	transition: var(--btn-transition, transform 0.16s ease, background-color 0.16s ease);
 }
 
 .permissions-action-group {
 	display: flex;
 	align-items: center;
-	gap: 7px;
+	gap: 6px;
 }
 
 .permissions-page .permissions-icon-button.view {
-	border-color: #d8e5fb;
-	background: #f1f6ff;
-	color: #3978e8;
+	border-color: var(--btn-info-border, #bae6fd);
+	background: var(--btn-info-soft, #e0f2fe);
+	color: var(--btn-info-text, #0369a1);
 }
 
 .permissions-page .permissions-icon-button.edit {
-	border-color: #d9d4fb;
-	background: #f5f2ff;
-	color: #7764d8;
+	border-color: var(--btn-success-border, #a7f3d0);
+	background: var(--btn-success-soft, #ecfdf5);
+	color: var(--btn-success-text, #047857);
 }
 
 .permissions-page .permissions-icon-button.select {
-	border-color: #cceee3;
-	background: #eefaf6;
-	color: #1ba878;
+	border-color: var(--btn-success-border, #a7f3d0);
+	background: var(--btn-success-soft, #ecfdf5);
+	color: var(--btn-success-text, #047857);
 }
 
-.permissions-page .permissions-icon-button:hover {
-	background: #e2edff;
+.permissions-page .permissions-icon-button:hover:not(:disabled) {
 	transform: translateY(-1px);
+	border-color: var(--pms-accent, #0bb5aa);
 }
 
 .permissions-page .permissions-icon-button.danger {
-	border-color: #f6d9d5;
-	background: var(--permissions-peach-soft);
-	color: var(--permissions-peach);
+	border-color: var(--btn-danger-border, #fecaca);
+	background: var(--btn-danger-soft, #fef2f2);
+	color: var(--btn-danger-text, #dc2626);
 }
 
-.permissions-page .permissions-icon-button.danger:hover {
-	background: #ffe6df;
+.permissions-page .permissions-icon-button.danger:hover:not(:disabled) {
+	background: var(--btn-danger-hover, #dc2626);
+	border-color: var(--btn-danger-hover, #dc2626);
+	color: #ffffff;
 }
 
 .permissions-page .permissions-admin-select select,

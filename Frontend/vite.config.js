@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url'
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  // Default to active tunnel; override via VITE_API_BASE_URL in .env.development.local
+  // Use the user's hosted backend for local development API requests.
+  // VITE_API_BASE_URL can override this when the server address changes.
   const defaultTarget = 'https://fiddling-suitably-cusp.ngrok-free.dev'
   const apiTarget = (env.VITE_API_BASE_URL || env.REACT_APP_API_BASE_URL || defaultTarget).trim().replace(/\/+$/, '')
   console.log(`[Vite Proxy] Effective /api target: ${apiTarget}`)

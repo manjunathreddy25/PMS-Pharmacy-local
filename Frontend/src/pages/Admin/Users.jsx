@@ -320,13 +320,15 @@ function Users({ initialAdd = false }) {
 
   const filtered = useMemo(() => {
     const value = query.trim().toLowerCase()
-    return pharmacists.filter((item) => {
-      if (statusFilter !== 'all' && isPharmacistActive(item) !== (statusFilter === 'active')) return false
-      const name = String(getName(item) || '').toLowerCase()
-      const email = String(item.email || '').toLowerCase()
-      const phone = String(getPhone(item) || '').toLowerCase()
-      return name.includes(value) || email.includes(value) || phone.includes(value) || JSON.stringify(item).toLowerCase().includes(value)
-    })
+    return pharmacists
+      .filter((item) => {
+        if (statusFilter !== 'all' && isPharmacistActive(item) !== (statusFilter === 'active')) return false
+        const name = String(getName(item) || '').toLowerCase()
+        const email = String(item.email || '').toLowerCase()
+        const phone = String(getPhone(item) || '').toLowerCase()
+        return name.includes(value) || email.includes(value) || phone.includes(value) || JSON.stringify(item).toLowerCase().includes(value)
+      })
+      .sort((a, b) => (Number(getId(a)) || 0) - (Number(getId(b)) || 0))
   }, [pharmacists, query, statusFilter])
 
   async function loadPharmacists() {
@@ -974,7 +976,7 @@ function Users({ initialAdd = false }) {
                 <tr key={getId(pharmacist) || index}>
                   <td>
                     <span style={{ fontWeight: 700, color: '#334155' }}>
-                      {getId(pharmacist) || index + 1}
+                      {index + 1}
                     </span>
                   </td>
                   <td style={{ fontWeight: 600 }}>{getName(pharmacist)}</td>

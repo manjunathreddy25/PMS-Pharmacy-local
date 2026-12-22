@@ -101,7 +101,15 @@ function SystemSettings() {
   const { showToast } = useToast()
   const language = useLanguage()
   const [settings, setSettings] = useState(getStoredLocalSettings)
-  const [tab, setTab] = useState('general')
+  const [tab, setTab] = useState(() => {
+    try {
+      const requested = new URLSearchParams(window?.location?.search || '').get('tab')
+      if (requested && ['general', 'email', 'sms', 'payment', 'language'].includes(requested)) {
+        return requested
+      }
+    } catch { /* ignore query string parse errors */ }
+    return 'general'
+  })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -430,14 +438,22 @@ function SystemSettings() {
     setPendingLogo(null)
     setLogoError('')
     if (!silent) {
-      const msg = 'Application logo saved and updated in sidebar.'
+      const msg = 'Application logo saved and updated across Super Admin, landing, and login pages.'
       setFeedback(msg)
       showToast(msg, 'success')
     }
   }
 
   async function handleSaveLogo() {
-    if (!pendingLogo || logoBusy) return
+    if (logoBusy) return
+    if (!pendingLogo?.blob) {
+      const msg = savedLogo
+        ? 'Select a replacement logo image to update the current Super Admin logo.'
+        : 'Please upload a valid PNG, JPG, JPEG, SVG, or WEBP logo image before saving.'
+      setLogoError(msg)
+      showToast(msg, 'error')
+      return
+    }
     setLogoBusy(true)
     setLogoError('')
     try {
@@ -501,7 +517,7 @@ function SystemSettings() {
         <SettingsIcon name="logo" />
         <span>
           <strong id="settings-app-logo-title">Application Logo</strong>
-          <small>Customize the global brand logo displayed across public pages, login, and all dashboards.</small>
+          <small>Customize the brand logo displayed across the Super Admin Dashboard, landing pages, and login pages. Admin and Pharmacist dashboard logos remain unchanged.</small>
         </span>
       </div>
       <div className="settings-logo-card">
@@ -580,7 +596,7 @@ function SystemSettings() {
                 disabled={logoBusy || saving}
                 onClick={handleSaveLogo}
               >
-                {logoBusy ? 'Saving...' : 'Save Logo'}
+                {logoBusy ? 'Saving...' : 'Save Logo Settings'}
               </button>
             ) : null}
             {hasCustomLogo ? (

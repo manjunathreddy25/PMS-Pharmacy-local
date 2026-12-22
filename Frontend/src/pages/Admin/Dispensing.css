@@ -77,35 +77,51 @@
 }
 
 .dispense-btn-group button {
-  height: 40px;
+  min-height: var(--btn-height-md, 38px);
   padding: 0 16px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
+  border-radius: var(--btn-radius-md, 9px);
+  font-size: var(--btn-font-size-md, 13px);
+  font-weight: var(--btn-font-weight, 600);
   cursor: pointer;
-  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: var(--btn-transition, all 0.16s ease);
+}
+
+.dispense-btn-group button:focus-visible {
+  outline: 2px solid var(--pms-accent, #0bb5aa);
+  outline-offset: 2px;
+}
+
+.dispense-btn-group button:disabled {
+  opacity: var(--btn-disabled-opacity, 0.55);
+  cursor: not-allowed;
 }
 
 .dispense-btn-primary {
-  background: #2563eb;
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
   color: #ffffff;
-  border: none;
-  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.2);
+  border: 1px solid var(--pms-accent, #0bb5aa);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 22%, transparent);
 }
 
-.dispense-btn-primary:hover {
-  background: #1d4ed8;
+.dispense-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
 }
 
 .dispense-btn-secondary {
-  background: #ffffff;
-  color: #475569;
-  border: 1px solid #cbd5e1;
+  background: var(--pms-surface, #ffffff);
+  color: var(--pms-text, #475569);
+  border: 1px solid var(--pms-border, #cbd5e1);
 }
 
-.dispense-btn-secondary:hover {
-  background: #f8fafc;
-  color: #0f172a;
+.dispense-btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
 }
 
 /* Workflow Tab Cards Grid (Spaced Cards) */

@@ -187,7 +187,7 @@ async function toggleClinicStatus(clinic) {
             <h1>Clinic Management</h1>
             <p>{filteredClinics.length} clinics found</p>
           </div>
-          <button type="button" className="sa-btn-primary" onClick={openCreate} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+          <button type="button" className="sa-btn-primary" onClick={openCreate}>
             <span>＋</span> Add Clinic
           </button>
         </section>

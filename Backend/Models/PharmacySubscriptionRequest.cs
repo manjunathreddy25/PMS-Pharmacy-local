@@ -42,4 +42,13 @@ public sealed class PharmacySubscriptionRequest
     [MaxLength(20)] public string? PaymentEnvironment { get; set; }
     [MaxLength(32)] public string? ProviderPaymentStatus { get; set; }
     [MaxLength(32)] public string? ReconciliationStatus { get; set; }
+    [MaxLength(50)] public string? PlanCode { get; set; }
+    public int? MaxAdmins { get; set; }
+    public int? MaxPharmacists { get; set; }
+    public int? MaxBranches { get; set; }
+    [MaxLength(500)] public string? AllowedRolesJson { get; set; }
+    [MaxLength(2000)] public string? AllowedPermissionKeysJson { get; set; }
+    [MaxLength(2000)] public string? FeaturesJson { get; set; }
+    public int EntitlementVersion { get; set; } = 1;
+    [MaxLength(100)] public string? CorrelationId { get; set; }
 }

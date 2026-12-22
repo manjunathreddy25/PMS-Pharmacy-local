@@ -127,6 +127,38 @@ test('browser: Admin notification settings persistence, Admin notifications filt
         if (u.pathname === '/api/pharmacy-admin-auth/assignment-status') {
           return new Response(JSON.stringify({ success: true, isPharmacyAssigned: true, pharmacyId: 10, branchId: 1, pharmacyName: 'MedPlus Main', data: { isPharmacyAssigned: true, pharmacyId: 10, branchId: 1, pharmacyName: 'MedPlus Main' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
+        if (u.pathname === '/api/admin/notification-settings') {
+          const storageKey = '__mockAdminNotifSettings'
+          if (method === 'GET') {
+            const raw = sessionStorage.getItem(storageKey)
+            const s = raw ? JSON.parse(raw) : {
+              adminEmail: 'lead.admin@medplus.test',
+              lowStockInApp: true,
+              lowStockEmail: true,
+              outOfStockInApp: true,
+              outOfStockEmail: true,
+              nearExpiryInApp: true,
+              nearExpiryEmail: true,
+              expiredStockInApp: true,
+              expiredStockEmail: true,
+              purchaseOrderInApp: true,
+              purchaseOrderEmail: false,
+              stockTransferInApp: true,
+              stockTransferEmail: false,
+              expiryWarningDays: 30,
+            }
+            return new Response(JSON.stringify({ success: true, data: s }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+          }
+          if (method === 'PUT') {
+            if (window.__failSettingsSaveOnce) {
+              window.__failSettingsSaveOnce = false
+              return new Response(JSON.stringify({ success: false, message: 'Backend validation failed for settings.' }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+            }
+            const body = JSON.parse(options.body || '{}')
+            sessionStorage.setItem(storageKey, JSON.stringify({ adminEmail: 'lead.admin@medplus.test', ...body }))
+            return new Response(JSON.stringify({ success: true, message: 'Notification settings saved to the backend successfully.' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+          }
+        }
         if (u.pathname === '/api/pharmacy/settings') {
           if (method === 'GET') {
             const s = JSON.parse(sessionStorage.getItem('__mockAdminSettings'))
@@ -221,8 +253,9 @@ test('browser: Admin notification settings persistence, Admin notifications filt
     })()`)
     await waitFor("document.querySelector('.admin-notif-banner.is-success')")
 
+    await evaluate('window.__beforeReload = true')
     await cmd('Page.reload')
-    await waitFor("document.querySelector('#notif-expiry-horizon')")
+    await waitFor("!window.__beforeReload && document.querySelector('#notif-expiry-horizon')?.value === '60'")
     assert.equal(await evaluate("document.querySelector('#notif-expiry-horizon').value"), '60')
     assert.equal(await evaluate("document.querySelector('#toggle-low-stock-inapp').checked"), false)
 

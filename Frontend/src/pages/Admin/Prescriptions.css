@@ -144,44 +144,53 @@
 }
 
 .presc-btn-primary {
-  background: #2563eb;
+  background: var(--pms-gradient, linear-gradient(135deg, #0bb5aa, #007d79));
+  border-color: var(--pms-accent, #0bb5aa);
   color: #ffffff;
-  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.15);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--pms-accent, #0bb5aa) 22%, transparent);
 }
 
-.presc-btn-primary:hover {
-  background: #1d4ed8;
+.presc-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
 }
 
 .presc-btn-secondary {
-  background: #eff6ff;
-  color: #2563eb;
-  border-color: #dbeafe;
+  background: var(--pms-surface, #ffffff);
+  color: var(--pms-accent-strong, #007d79);
+  border-color: var(--pms-border, #cbd5e1);
 }
 
-.presc-btn-secondary:hover {
-  background: #dbeafe;
-  color: #1d4ed8;
+.presc-btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 8%, var(--pms-surface, #ffffff));
+  border-color: var(--pms-accent, #0bb5aa);
+  color: var(--pms-accent-strong, #007d79);
 }
 
 .presc-btn-success {
-  background: #10b981;
+  background: var(--btn-success, #10b981);
+  border-color: var(--btn-success-hover, #059669);
   color: #ffffff;
-  box-shadow: 0 4px 10px rgba(16, 185, 129, 0.15);
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.2);
 }
 
-.presc-btn-success:hover {
-  background: #059669;
+.presc-btn-success:hover:not(:disabled) {
+  background: var(--btn-success-hover, #059669);
+  border-color: var(--btn-success-active, #047857);
+  transform: translateY(-1px);
 }
 
 .presc-btn-danger {
-  background: #ef4444;
+  background: var(--btn-danger, #ef4444);
+  border-color: var(--btn-danger-hover, #dc2626);
   color: #ffffff;
-  box-shadow: 0 4px 10px rgba(239, 68, 68, 0.15);
+  box-shadow: 0 3px 10px rgba(239, 68, 68, 0.2);
 }
 
-.presc-btn-danger:hover {
-  background: #dc2626;
+.presc-btn-danger:hover:not(:disabled) {
+  background: var(--btn-danger-hover, #dc2626);
+  border-color: var(--btn-danger-active, #b91c1c);
+  transform: translateY(-1px);
 }
 
 .presc-btn svg {

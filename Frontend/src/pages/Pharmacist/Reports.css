@@ -1,0 +1,74 @@
+.pharmacist-reports { padding: 22px; background: var(--pms-surface, #fff); color: var(--pms-text, #243247); border: 1px solid var(--pms-border, #dde4ed); border-radius: 18px; min-width: 0; }
+.pharmacist-report-tabs, .pharmacist-report-filters, .pharmacist-report-pagination { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 20px; }
+.pharmacist-reports button { padding: 10px 14px; border: 1px solid var(--pms-border, #cbd5e1); border-radius: 9px; background: var(--pms-surface, #fff); color: var(--pms-text, #243247); font: inherit; cursor: pointer; }
+.pharmacist-reports button[aria-pressed="true"] { background: var(--pms-accent-strong, #76213e); color: white; }
+.pharmacist-reports button:disabled { opacity: .5; cursor: default; }
+.pharmacist-report-filters label { display: grid; gap: 6px; font-size: 13px; }
+.pharmacist-report-filters input, .pharmacist-report-filters select { padding: 10px; min-height: 42px; max-width: 100%; border: 1px solid var(--pms-border, #cbd5e1); border-radius: 9px; background: var(--pms-surface, white); color: inherit; font: inherit; }
+.pharmacist-report-table { overflow-x: auto; }
+.pharmacist-report-table table { width: 100%; border-collapse: collapse; }
+.pharmacist-report-table th, .pharmacist-report-table td { padding: 12px; border-bottom: 1px solid var(--pms-border, #e2e8f0); text-align: left; font-size: 13px; overflow-wrap: anywhere; }
+.pharmacist-report-table th { background: var(--pms-page-bg, #f8fafc); white-space: nowrap; }
+.pharmacist-report-pagination { margin-top: 16px; }
+.pharmacist-report-error { padding: 16px; border: 1px solid #fda4af; border-radius: 10px; }
+
+/* Keep report controls aligned independently of the dashboard's typography. */
+.pharmacist-reports {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 24px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.pharmacist-reports button,
+.pharmacist-report-refresh {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid var(--pms-border, #cbd5e1);
+  border-radius: 9px;
+  background: var(--pms-surface, #fff);
+  color: var(--pms-text, #243247);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+}
+.pharmacist-report-refresh:disabled { opacity: .5; cursor: default; }
+.pharmacist-report-tabs { gap: 10px; margin-bottom: 24px; }
+.pharmacist-report-filters { align-items: flex-end; gap: 16px; margin-bottom: 28px; }
+.pharmacist-report-filters label {
+  flex: 0 1 180px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+.pharmacist-report-filters label:has(input[type="search"]) {
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+.pharmacist-report-filters input,
+.pharmacist-report-filters select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 22px;
+}
+.pharmacist-report-filters > button { flex-shrink: 0; }
+.pharmacist-reports > h2 { margin: 0 0 12px; font-size: 24px; line-height: 1.3; }
+.pharmacist-reports > p { margin: 0 0 20px; font-size: 14px; }
+.pharmacist-report-pagination { margin-bottom: 0; }
+@media (max-width: 640px) {
+  .pharmacist-reports { padding: 16px; }
+  .pharmacist-report-tabs { gap: 8px; }
+  .pharmacist-report-tabs > button { flex: 1 1 140px; }
+  .pharmacist-report-filters label,
+  .pharmacist-report-filters label:has(input[type="search"]) {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .pharmacist-report-filters > button { width: 100%; }
+}

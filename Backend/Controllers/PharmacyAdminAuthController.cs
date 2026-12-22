@@ -250,13 +250,17 @@ public class PharmacyAdminAuthController : ControllerBase
     [HttpGet("permissions")]
     public async Task<IActionResult> GetPermissions()
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        Response.Headers["Pragma"] = "no-cache";
+        Response.Headers["Expires"] = "0";
+
         var userIdValue = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("userId")?.Value;
         if (!int.TryParse(userIdValue, out var userId))
             return Unauthorized(new { Success = false, Message = "Invalid authentication token." });
 
         var admin = await _db.Users.AsNoTracking()
             .Where(x => x.Id == userId && x.IsActive && x.Role == "PharmacyAdmin")
-            .Select(x => new { x.Id, x.Name, x.Email, x.PharmacyId, x.AccountStatus })
+            .Select(x => new { x.Id, x.Name, x.Email, x.PharmacyId, x.AccountStatus, x.AssignedRoleId, x.AssignedRoleName })
             .FirstOrDefaultAsync();
         if (admin == null) return Unauthorized(new { Success = false, Message = "Pharmacy Admin was not found." });
 
@@ -293,6 +297,8 @@ public class PharmacyAdminAuthController : ControllerBase
             UserId = admin.Id,
             Name = admin.Name,
             Email = admin.Email,
+            RoleId = admin.AssignedRoleId ?? 4,
+            RoleName = admin.AssignedRoleName ?? "Pharmacy Admin",
             IsPharmacyAssigned = isPharmacyAssigned,
             Permissions = permissions
         });

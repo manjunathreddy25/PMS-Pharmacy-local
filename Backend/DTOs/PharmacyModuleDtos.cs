@@ -540,7 +540,10 @@ public record SuperAdminSettingsDto(
     [Required] string Timezone,
     [Required] string Currency,
     bool IsEnabled,
-    string? ConfigurationNotes
+    string? ConfigurationNotes,
+    int? Id = null,
+    string? RowVersion = null,
+    DateTime? LastUpdatedAt = null
 );
 
 
@@ -668,7 +671,9 @@ public record PharmacyAdminSettingsDto(
     bool LowStockNotificationsEnabled,
     bool ExpiryWarningAlertsEnabled,
     bool OrderTransferWarningsEnabled,
-    BillTemplateDto? BillTemplate = null
+    BillTemplateDto? BillTemplate = null,
+    string? RowVersion = null,
+    DateTime? LastUpdatedAt = null
 );
 
 

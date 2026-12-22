@@ -42,7 +42,7 @@ public class PharmacyBranchSetting
     public bool BillTemplateShowBatch { get; set; } = true;
     public bool BillTemplateShowGst { get; set; } = true;
     public int BillTemplateRevision { get; set; } = 1;
-    [Timestamp] public byte[]? RowVersion { get; set; }
+    public DateTime? RowVersion { get; set; }
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public int UpdatedByUserId { get; set; }
