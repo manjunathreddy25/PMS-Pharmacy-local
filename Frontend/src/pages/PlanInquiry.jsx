@@ -46,7 +46,7 @@ function responseData(response) {
 }
 
 function Logo() {
-  return <PublicBrandLogo maxWidth={112} maxHeight={36} />
+  return <PublicBrandLogo showText={false} maxWidth={112} maxHeight={36} />
 }
 
 export default function PlanInquiry() {

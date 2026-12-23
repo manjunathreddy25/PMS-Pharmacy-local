@@ -11,6 +11,12 @@ function createToastId() {
   return `toast-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+function isBackendUnavailableError(message) {
+  return /cannot connect to the backend|server is offline|server is unavailable|current backend environment|ngrok|bad gateway|service unavailable|gateway timeout|failed to fetch|network error/i.test(String(message || ''))
+}
+
+const BACKEND_UNAVAILABLE_MESSAGE = 'The backend server is offline or unavailable. Please start the server and try again.'
+
 function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([])
 
@@ -20,8 +26,20 @@ function ToastProvider({ children }) {
 
   const showToast = useCallback((message, type = 'success', title) => {
     const id = createToastId()
+    const backendUnavailable = type === 'error' && isBackendUnavailableError(message)
+    const toast = {
+      id,
+      message: backendUnavailable ? BACKEND_UNAVAILABLE_MESSAGE : message,
+      type,
+      title: backendUnavailable ? 'Server unavailable' : title,
+      dedupeKey: backendUnavailable ? 'backend-unavailable' : `${type}:${String(message || '')}`,
+    }
 
-    setToasts((currentToasts) => [...currentToasts, { id, message, type, title }])
+    setToasts((currentToasts) => {
+      if (currentToasts.some((currentToast) => currentToast.dedupeKey === toast.dedupeKey)) return currentToasts
+      if (backendUnavailable) return [...currentToasts.filter((currentToast) => currentToast.type !== 'error'), toast]
+      return [...currentToasts, toast]
+    })
     window.setTimeout(() => removeToast(id), 2500)
   }, [removeToast])
 

@@ -1,4 +1,3 @@
-import { reportRows, reportDateDefaults, validateReportDates } from '../reportData'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   exportSuperAdminRevenueExcel,
@@ -29,7 +28,30 @@ function numeric(value) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-const recordsFrom = reportRows
+function reportDateDefaults(now = new Date()) {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now)
+  return { from: `${today.slice(0, 7)}-01`, to: today }
+}
+
+function validateReportDates(from, to) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+    throw new Error('Select a start and end date.')
+  }
+  if (from > to) throw new Error('Start date must be on or before end date.')
+}
+
+// Reports must render only the server response. There is intentionally no local
+// report seed, fallback, or cached report collection.
+function recordsFrom(response) {
+  const rows = response?.data
+  if (!Array.isArray(rows)) throw new Error('Report server returned no live report rows.')
+  return rows
+}
 
 function unwrapList(response, preferredKey) {
   const body = response?.data ?? response
@@ -45,7 +67,7 @@ function unwrapList(response, preferredKey) {
 
 function getOptionId(item) {
   if (!item) return ''
-  return String(item.id ?? item.pharmacyId ?? item.adminId ?? item.userId ?? item.AdminId ?? item._id ?? '')
+  return String(item.id ?? item.pharmacyId ?? item.adminId ?? item.adminUserId ?? item.userId ?? item.AdminId ?? item.AdminUserId ?? item._id ?? '')
 }
 
 function getAdminName(admin) {
@@ -121,6 +143,7 @@ function Reports() {
   const [adminOptions, setAdminOptions] = useState([])
   const [pharmacyOptions, setPharmacyOptions] = useState([])
   const [optionsLoading, setOptionsLoading] = useState(false)
+  const [optionsReady, setOptionsReady] = useState(false)
 
   const requestRef = useRef(0)
   const inFlightRef = useRef(false)
@@ -133,28 +156,37 @@ function Reports() {
     setOptionsError('')
     try {
       const [adminsRes, pharmaciesRes] = await Promise.all([
-        listPharmacyAdmins({ page: 1, pageSize: 100 }),
-        getSuperAdminPharmacies({ page: 1, pageSize: 100 }),
+        listPharmacyAdmins({ page: 1, pageSize: 100 }, { cache: 'no-store', dedupe: false, maxRetries: 0 }),
+        getSuperAdminPharmacies({ page: 1, pageSize: 100 }, { cache: 'no-store', dedupe: false, maxRetries: 0 }),
       ])
       setAdminOptions(unwrapList(adminsRes, 'admins'))
       setPharmacyOptions(unwrapList(pharmaciesRes, 'pharmacies'))
     } catch (err) {
       setOptionsError(err.message || 'Filter options could not be loaded.')
     } finally {
+      setOptionsReady(true)
       setOptionsLoading(false)
     }
   }
 
   const loadReport = useCallback(async (background = false) => {
     if (background && inFlightRef.current) return
+    if (!optionsReady) return
     const requestId = ++requestRef.current
     inFlightRef.current = true
     setLoading(true)
     try {
       validateReportDates(startDate, endDate)
-      const response = await getSuperAdminRevenueReport({ startDate, endDate, pharmacyId: branchFilter || undefined })
+      const response = await getSuperAdminRevenueReport(
+        { startDate, endDate, pharmacyId: branchFilter || undefined },
+        { cache: 'no-store', dedupe: false, maxRetries: 0 },
+      )
       if (requestId !== requestRef.current) return
-      setRecords(recordsFrom(response).map((item, idx) => normalize(item, idx)))
+      const liveAdminIds = new Set(adminOptions.map((admin) => getOptionId(admin)).filter(Boolean))
+      const liveRows = recordsFrom(response)
+        .filter((item) => liveAdminIds.has(String(valueOf(item, ['adminId', 'AdminId', 'adminUserId', 'AdminUserId', 'pharmacyAdminId', 'userId']))))
+        .map((item, idx) => normalize(item, idx, adminOptions, pharmacyOptions))
+      setRecords(liveRows)
       setError(null)
       setLastUpdated(new Date())
     } catch (err) {
@@ -164,7 +196,7 @@ function Reports() {
     } finally {
       if (requestId === requestRef.current) { setLoading(false); inFlightRef.current = false }
     }
-  }, [startDate, endDate, branchFilter])
+  }, [startDate, endDate, branchFilter, optionsReady, adminOptions, pharmacyOptions])
 
   useEffect(() => { const timer = setTimeout(loadOptions, 0); return () => clearTimeout(timer) }, [])
   useEffect(() => { const timer = setTimeout(loadReport, 150); return () => { clearTimeout(timer); requestRef.current += 1; inFlightRef.current = false } }, [loadReport])
@@ -217,6 +249,10 @@ function Reports() {
   }, [filteredRecords])
 
   const timeline = branches.slice(0, 8)
+  const revenueAxis = useMemo(() => {
+    if (!totals.maximum) return [0]
+    return [4, 3, 2, 1, 0].map((step) => totals.maximum * (step / 4))
+  }, [totals.maximum])
 
   async function exportReport(type) {
     setExporting(true)
@@ -250,7 +286,7 @@ function Reports() {
           </div>
         </section>
 
-        <p role="status">{loading ? 'Refreshing server reports...' : lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString('en-IN')}` : 'Waiting for server data'}</p>
+        <p className="reports-last-updated" role="status">{loading ? 'Refreshing server reports...' : lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString('en-IN')}` : 'Waiting for server data'}</p>
         {optionsError && <p role="alert">{optionsError} <button type="button" onClick={loadOptions}>Retry filters</button></p>}
         {error && (
           <div className="reports-error" role="alert">
@@ -451,16 +487,23 @@ function Reports() {
             {loading ? (
               <div className="reports-state">Loading chart data...</div>
             ) : timeline.length ? (
-              <div className="bar-chart">
-                {timeline.map(([label, revenue]) => (
-                  <div className="bar-item" key={label}>
-                    <span
-                      style={{ height: `${Math.max((revenue / (totals.maximum || 1)) * 100, 0)}%` }}
-                      title={money.format(revenue)}
-                    />
-                    <small>{label}</small>
-                  </div>
-                ))}
+              <div className="bar-chart-shell">
+                <div className="bar-axis" aria-label="Revenue scale">
+                  {revenueAxis.map((value) => <span key={value}>{money.format(value)}</span>)}
+                </div>
+                <div className="bar-chart">
+                  {timeline.map(([label, revenue]) => (
+                    <div className="bar-item" key={label}>
+                      <b className="bar-value">{money.format(revenue)}</b>
+                      <span
+                        style={{ height: `${Math.max((revenue / (totals.maximum || 1)) * 100, 0)}%` }}
+                        title={`${label}: ${money.format(revenue)}`}
+                        aria-label={`${label}: ${money.format(revenue)} revenue`}
+                      />
+                      <small>{label}</small>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : (
               <div className="reports-state">{error ? 'Report unavailable. Retry above.' : 'No revenue data for this range.'}</div>

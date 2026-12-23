@@ -308,7 +308,7 @@ export default function Reports() {
             ))}
           </div>
 
-          <div className="report-search-toolbar" style={{ flexWrap: 'wrap', gap: '12px' }}>
+          <div className="report-search-toolbar report-date-toolbar" style={{ flexWrap: 'wrap', gap: '12px' }}>
             <label>Start date <input type="date" value={from} onChange={e => setFrom(e.target.value)} disabled={['Stock Summary', 'Alerts & Notifications', 'Expiry Report', 'Daily Sales'].includes(selectedReportTitle)} /></label>
             <label>End date <input type="date" value={to} onChange={e => setTo(e.target.value)} disabled={['Stock Summary', 'Alerts & Notifications', 'Expiry Report'].includes(selectedReportTitle)} /></label>
             {selectedReportTitle === 'Expiry Report' && <label>Expiry horizon (days) <select value={days} onChange={e => setDays(e.target.value)}>{[7, 30, 60, 90, 180].map(n => <option key={n}>{n}</option>)}</select></label>}
@@ -316,7 +316,7 @@ export default function Reports() {
           </div>
           {selectedReportTitle === 'Daily Sales' && <p>Daily Sales shows 30 days ending on the selected end date (Asia/Kolkata).</p>}
           {['Stock Summary', 'Alerts & Notifications'].includes(selectedReportTitle) && <p>Current snapshot; date filters do not apply.</p>}
-          <p role="status">{loading ? 'Loading server report...' : lastUpdated ? 'Updated ' + lastUpdated.toLocaleTimeString('en-IN') + '' : 'Waiting for server data'}</p>
+          <p className="report-status" role="status">{loading ? 'Loading server report...' : lastUpdated ? 'Updated ' + lastUpdated.toLocaleTimeString('en-IN') + '' : 'Waiting for server data'}</p>
           {reportError && <p role="alert">{reportError} <button type="button" onClick={() => runReport(activeReport.current.title, activeReport.current.fn)}>Retry report</button></p>}
           {/* Search Toolbar */}
           <div className="report-search-toolbar">
@@ -346,7 +346,7 @@ export default function Reports() {
 
           {/* Results Details Display */}
           <section className="report-results-panel">
-            <div className="report-results-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="report-results-header">
               <div>
                 <h2>{selectedReportTitle || 'Operational Records'}</h2>
                 <p>Showing {filteredItems.length} of {items.length} returned records</p>

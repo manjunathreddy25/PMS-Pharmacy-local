@@ -14,6 +14,7 @@ import {
   markPharmacistNotificationRead,
 } from '../../config/api'
 import { useToast } from '../../components/ToastProvider'
+import { mapPharmacistInventoryAlertsResponse } from '../../components/adminNotificationAlerts'
 import PharmacistLayout from './PharmacistLayout'
 import DashboardGreetingCard from '../../components/DashboardGreetingCard'
 import { getPharmacistDashboardPreferences } from './Settings/pharmacistSettingsStorage'
@@ -345,7 +346,15 @@ export default function Dashboard() {
     dispensingRows: liveDispensing,
   })
   const hasQueueData = [1, 8, 9].some(index => data[index] !== null)
-  const alerts = primaryAlerts
+  const rawAlertsPayload = currentData[2]
+  const alerts = (() => {
+    if (!rawAlertsPayload) return []
+    const root = rawAlertsPayload?.data && !Array.isArray(rawAlertsPayload.data) ? rawAlertsPayload.data : rawAlertsPayload
+    if (root && (Array.isArray(root.lowStock) || Array.isArray(root.LowStock) || Array.isArray(root.expiry) || Array.isArray(root.Expiry))) {
+      return mapPharmacistInventoryAlertsResponse(rawAlertsPayload)
+    }
+    return primaryAlerts
+  })()
 
   const notifications = notificationsRaw.map((n) => ({
     id: n.id ?? n.notificationId ?? n._id ?? n.Id ?? n.NotificationId,
@@ -563,19 +572,38 @@ export default function Dashboard() {
           <Panel
             title="Needs Attention"
             icon="alert"
-            to="/pharmacist/medicines"
+            to="/pharmacist/notifications?tab=stock"
             badge={dashboardPrefs.highlightUrgentAlerts && alerts.length > 0 ? `${alerts.length} alerts` : null}
           >
-            {alerts.slice(0, 4).map((alert, index) => (
-              <Link className="pd-alert-row" key={index} to="/pharmacist/medicines">
-                <span className="pd-icon"><Icon name="alert" /></span>
-                <div>
-                  <strong>{text(field(alert, ['title', 'type', 'medicineName']), 'Inventory alert')}</strong>
-                  <small>{text(field(alert, ['message', 'description', 'details']), 'Review medicine inventory')}</small>
-                </div>
-                <span>→</span>
-              </Link>
-            ))}
+            {alerts.slice(0, 5).map((alert, index) => {
+              const statusTarget = alert.category === 'stock'
+                ? (alert.stockViewTarget === 'out' ? 'out of stock' : 'low stock')
+                : alert.category === 'expiry'
+                  ? (alert.expiryViewTarget === 'expired' ? 'expiry:expired' : alert.expiryViewTarget === 'expiring-today' ? 'expiry:expiring-today' : 'expiry:expiring-soon')
+                  : 'all'
+              const searchTarget = alert.searchTerm || alert.batchNumber || alert.medicineName || ''
+              const params = new URLSearchParams()
+              if (statusTarget && statusTarget !== 'all') params.set('status', statusTarget)
+              if (searchTarget) params.set('search', searchTarget)
+              const href = `/pharmacist/medicines${params.toString() ? `?${params.toString()}` : ''}`
+              const details = [
+                alert.batchNumber ? `Batch: ${alert.batchNumber}` : '',
+                alert.availableQuantity != null && alert.availableQuantity !== '' ? `Stock: ${alert.availableQuantity}` : '',
+                alert.expiryDate ? `Exp: ${alert.expiryDate}` : '',
+                alert.daysRemaining != null && alert.daysRemaining !== '' ? (alert.daysRemaining < 0 ? `Expired ${Math.abs(alert.daysRemaining)}d ago` : alert.daysRemaining === 0 ? 'Expires today' : `${alert.daysRemaining}d left`) : '',
+                [alert.pharmacyName, alert.branchName].filter(Boolean).join(' · '),
+              ].filter(Boolean).join(' · ')
+              return (
+                <Link className="pd-alert-row" key={alert.id || index} to={href}>
+                  <span className="pd-icon"><Icon name="alert" /></span>
+                  <div>
+                    <strong>{text(field(alert, ['title', 'type', 'medicineName']), 'Inventory alert')}</strong>
+                    <small>{details || text(field(alert, ['message', 'description', 'details']), 'Review medicine inventory')}</small>
+                  </div>
+                  <span>→</span>
+                </Link>
+              )
+            })}
             {!alerts.length && <Empty loading={loading} error={errors[0] || errors[2]} label="No inventory alerts reported." />}
           </Panel>
         </div>

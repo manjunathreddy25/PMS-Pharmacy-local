@@ -810,9 +810,23 @@ function broadcastPharmacyLogoChange(meta) {
 let inFlightPharmacyRemoteFetch = null
 let lastPharmacyRemoteCheckedAt = 0
 
+function resolvePharmacyBrandingToken() {
+  if (typeof window !== 'undefined' && String(window.location?.pathname || '').startsWith('/super-admin')) {
+    return ''
+  }
+  const pathname = typeof window !== 'undefined' ? String(window.location?.pathname || '') : ''
+  if (pathname.startsWith('/pharmacist')) {
+    return authTokenFor('pharmacy/branding/logo', 'pharmacist') || ''
+  }
+  if (pathname.startsWith('/admin')) {
+    return authTokenFor('pharmacy/branding/logo', 'pharmacyAdmin') || ''
+  }
+  return authTokenFor('pharmacy/branding/logo', 'pharmacyAdmin') || authTokenFor('pharmacy/branding/logo', 'pharmacist') || ''
+}
+
 async function fetchRemotePharmacyLogoRecord(explicitScope) {
   if (typeof fetch !== 'function') return { status: 'unavailable', record: null }
-  const token = authTokenFor('pharmacy/branding/logo')
+  const token = resolvePharmacyBrandingToken()
   if (!token) return { status: 'unavailable', record: null }
   if (inFlightPharmacyRemoteFetch) return inFlightPharmacyRemoteFetch
 

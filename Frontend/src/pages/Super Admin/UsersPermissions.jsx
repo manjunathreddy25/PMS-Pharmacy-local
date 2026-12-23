@@ -16,6 +16,7 @@ const ADMIN_PERMISSION_MODULES = adminNavigation.map(({ label, iconName }) => ({
 const MODULES = ADMIN_PERMISSION_MODULES.map((module) => module.label)
 const ACTIONS = PERMISSION_ACTIONS
 const EMPTY_PERMISSIONS = emptyPermissions(MODULES)
+const DEFAULT_SELECTED_MODULES = ['Roles & Permissions']
 
 function Icon({ children }) {
   return <svg className="permissions-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">{children}</svg>
@@ -156,6 +157,23 @@ function hasAnyPermission(permissions) {
   return permissionCount(permissions) > 0
 }
 
+function withDefaultSelectedModules(permissions, source = null) {
+  const normalized = normalizePermissions(permissions, MODULES)
+  const sourceKeys = new Set(
+    (Array.isArray(source)
+      ? source.map((item) => item?.module || item?.Module || item?.name || item?.key)
+      : Object.keys(source || {})
+    ).map((key) => normalizePermissionKey(key))
+  )
+
+  DEFAULT_SELECTED_MODULES.forEach((module) => {
+    if (!sourceKeys.has(normalizePermissionKey(module))) {
+      normalized[module] = Object.fromEntries(ACTIONS.map((action) => [action, true]))
+    }
+  })
+  return normalized
+}
+
 function actionLabel(action) {
   return action.charAt(0).toUpperCase() + action.slice(1)
 }
@@ -261,12 +279,12 @@ export default function UsersPermissions() {
     // 1. Immediately display locally saved permissions so user changes are never lost
     const cached = readStoredPermissionsForAdmin(targetId, adminEmail)
     if (cached && hasAnyPermission(cached)) {
-      setPermissions(cached)
+      setPermissions(withDefaultSelectedModules(cached))
     }
 
     setLoadingPermissions(true)
     try {
-      const response = await getSuperAdminRolePermissions(targetId)
+      const response = await getSuperAdminRolePermissions(targetId, { cache: 'no-store', dedupe: false, maxRetries: 0 })
       const src = permissionSource(response, null)
       if (src && (Array.isArray(src) ? src.length > 0 : Object.keys(src).length > 0)) {
         // Filter out obsolete CMS Integration from server response
@@ -276,7 +294,7 @@ export default function UsersPermissions() {
               return mod !== 'cms integration' && mod !== 'cms'
             })
           : src
-        const normalized = normalizePermissions(cleanSrc, MODULES)
+        const normalized = withDefaultSelectedModules(cleanSrc, cleanSrc)
         if (normalized.Branches) {
           normalized.Pharmacies = { ...normalized.Branches }
         }
@@ -305,11 +323,11 @@ export default function UsersPermissions() {
         setPermissions(normalized)
         savePermissionsLocallyForAdmin(targetId, normalized, adminEmail)
       } else if (!cached) {
-        setPermissions(EMPTY_PERMISSIONS)
+        setPermissions(withDefaultSelectedModules(EMPTY_PERMISSIONS))
       }
     } catch (requestError) {
       if (!cached) {
-        setPermissions(EMPTY_PERMISSIONS)
+        setPermissions(withDefaultSelectedModules(EMPTY_PERMISSIONS))
       }
     } finally {
       setLoadingPermissions(false)

@@ -20,6 +20,12 @@ export function readDashboardResponse(index, response) {
     if (Object.values(dashboardMetrics(summary)).every(value => value === undefined)) throw new Error('Dashboard summary has no valid server counts.')
     return { ...body, summary }
   }
+  if (index === 2) {
+    if (Array.isArray(body)) return body
+    if (Array.isArray(body.lowStock) || Array.isArray(body.LowStock) || Array.isArray(body.expiry) || Array.isArray(body.Expiry)) {
+      return body
+    }
+  }
   const keys = [...(collectionKeys[index] || []), 'items', 'results', 'records', 'data']
   if (!Array.isArray(body) && !keys.some(key => Array.isArray(body[key]) || Array.isArray(body[key.charAt(0).toUpperCase() + key.slice(1)]))) {
     throw new Error('Server returned an invalid dashboard list response.')

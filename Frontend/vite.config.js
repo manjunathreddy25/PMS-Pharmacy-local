@@ -7,7 +7,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   // Use the user's hosted backend for local development API requests.
   // VITE_API_BASE_URL can override this when the server address changes.
-  const defaultTarget = 'https://fiddling-suitably-cusp.ngrok-free.dev'
+  const defaultTarget = 'https://buffalo-abruptly-mushiness.ngrok-free.dev'
   const apiTarget = (env.VITE_API_BASE_URL || env.REACT_APP_API_BASE_URL || defaultTarget).trim().replace(/\/+$/, '')
   console.log(`[Vite Proxy] Effective /api target: ${apiTarget}`)
 

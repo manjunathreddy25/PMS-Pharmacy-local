@@ -1,9 +1,52 @@
 .super-admin-shell {
   width: 100%;
+  box-sizing: border-box;
   display: block;
   height: 100vh;
   overflow: hidden;
   padding-left: 248px;
+}
+
+.super-admin-main {
+  box-sizing: border-box;
+}
+
+/* Keep Super Admin cards transparent and let the console background show through. */
+.super-admin-shell :is(
+  .super-admin-module-panel,
+  .reports-panel,
+  .reports-stat,
+  .chart-panel,
+  .reports-table-panel,
+  .audit-panel,
+  .audit-stats article,
+  .subscription-payment-records,
+  .settings-card,
+  .settings-logo-card,
+  .permissions-panel,
+  .permissions-summary-panel,
+  .notifications-panel,
+  .medicines-panel,
+  .clinics-panel,
+  .admins-table-card,
+  .admins-create-panel,
+  .sub-plan-card,
+  .sub-stat-card,
+  .sub-platform-payment-card,
+  .dashboard-hero-card,
+  .reference-card,
+  .reference-card-charts,
+  .reference-card-activities,
+  .reference-bottom-stats,
+  .stat-card,
+  .profile-panel,
+  .profile-panel-full,
+  .profile-detail-card,
+  .profile-info-card,
+  .profile-action-card
+) {
+  background: transparent !important;
+  box-shadow: none !important;
 }
 
 .super-admin-sidebar {

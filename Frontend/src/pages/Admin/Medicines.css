@@ -924,3 +924,11 @@
   box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
   border-color: var(--pms-accent, #0ea5a0);
 }
+.pharmacist-medicines-layout .med-summary-grid > .med-summary-card:nth-child(5),
+.pharmacist-medicines-layout .med-summary-grid > .med-summary-card:nth-child(6),
+.pharmacist-medicines-layout .med-summary-grid > .med-summary-card:nth-child(8),
+.pharmacist-medicines-layout .med-summary-grid > .med-summary-card:nth-child(9),
+.pharmacist-medicines-layout .med-summary-grid > .med-summary-card:nth-child(11),
+.pharmacist-medicines-layout .med-summary-grid > .med-summary-card:nth-child(12) {
+  display: none;
+}

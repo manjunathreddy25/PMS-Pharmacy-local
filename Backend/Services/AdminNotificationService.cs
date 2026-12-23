@@ -36,12 +36,24 @@ public sealed class AdminNotificationService(
                         u.PharmacyId.HasValue && pharmacyIds.Contains(u.PharmacyId.Value))
             .ToListAsync(ct);
 
+        var pharmacists = await db.Users.AsNoTracking()
+            .Where(u => u.Role == "Pharmacist" && u.IsActive && u.AccountStatus == "Active" &&
+                        u.PharmacyId.HasValue && u.BranchId.HasValue && pharmacyIds.Contains(u.PharmacyId.Value))
+            .ToListAsync(ct);
+
         var adminIds = admins.Select(a => a.Id).ToList();
         var adminSettings = adminIds.Count == 0
             ? new Dictionary<int, AdminNotificationSetting>()
             : await db.AdminNotificationSettings.AsNoTracking()
                 .Where(s => adminIds.Contains(s.AdminId))
                 .ToDictionaryAsync(s => s.AdminId, ct);
+
+        var pharmacistIds = pharmacists.Select(p => p.Id).ToList();
+        var pharmacistPrefs = pharmacistIds.Count == 0
+            ? new Dictionary<int, PharmacistNotificationPreference>()
+            : await db.PharmacistNotificationPreferences.AsNoTracking()
+                .Where(p => pharmacistIds.Contains(p.UserId))
+                .ToDictionaryAsync(p => p.UserId, ct);
 
         var branchSettings = await db.PharmacyBranchSettings.AsNoTracking()
             .Where(s => pharmacyIds.Contains(s.PharmacyId))
@@ -54,10 +66,22 @@ public sealed class AdminNotificationService(
             var branchAdmins = admins
                 .Where(a => a.PharmacyId == br.PharmacyId && (!a.BranchId.HasValue || a.BranchId.Value == br.BranchId))
                 .ToList();
-            if (branchAdmins.Count == 0)
+            var branchPharmacists = pharmacists
+                .Where(p => p.PharmacyId == br.PharmacyId && p.BranchId == br.BranchId)
+                .ToList();
+            if (branchAdmins.Count == 0 && branchPharmacists.Count == 0)
                 continue;
 
             var branchSetting = branchSettings.FirstOrDefault(s => s.PharmacyId == br.PharmacyId && s.BranchId == br.BranchId);
+
+            // Exclude expired batch quantities from saleable stock when evaluating stock alerts.
+            var expiredQuantitiesByMedicine = await db.MedicineBatches.AsNoTracking()
+                .Where(b => b.Inventory.PharmacyId == br.PharmacyId && b.Inventory.BranchId == br.BranchId &&
+                            b.RemainingQuantity > 0 && !b.IsQuarantined && !b.IsRecalled &&
+                            b.ExpiryDate < today)
+                .GroupBy(b => b.Inventory.MedicineId)
+                .Select(g => new { MedicineId = g.Key, Qty = g.Sum(x => x.RemainingQuantity) })
+                .ToDictionaryAsync(x => x.MedicineId, x => x.Qty, ct);
 
             // 1. Inventory LowStock / OutOfStock
             var inventories = await db.Inventories.AsNoTracking()
@@ -72,7 +96,10 @@ public sealed class AdminNotificationService(
 
             foreach (var inv in inventories)
             {
-                if (inv.AvailableStock <= 0)
+                var expiredQty = expiredQuantitiesByMedicine.TryGetValue(inv.MedicineId, out var eq) ? eq : 0;
+                var effectiveAvailable = Math.Max(0, inv.AvailableStock - expiredQty);
+
+                if (effectiveAvailable <= 0)
                 {
                     foreach (var oldLow in activeStockAlerts.Where(a => a.MedicineId == inv.MedicineId && a.AlertType == "LowStock"))
                     {
@@ -88,7 +115,7 @@ public sealed class AdminNotificationService(
                             BranchId = br.BranchId,
                             MedicineId = inv.MedicineId,
                             AlertType = "OutOfStock",
-                            Message = $"{inv.MedicineName} is out of stock (available: {inv.AvailableStock}).",
+                            Message = $"{inv.MedicineName} is out of stock (saleable: {effectiveAvailable}, physical: {inv.AvailableStock}).",
                             CreatedAt = now
                         };
                         db.PharmacyAlerts.Add(alert);
@@ -99,27 +126,34 @@ public sealed class AdminNotificationService(
                     {
                         medicineId = inv.MedicineId,
                         medicineName = inv.MedicineName,
-                        availableQuantity = inv.AvailableStock,
+                        availableQuantity = effectiveAvailable,
+                        physicalAvailableQuantity = inv.AvailableStock,
+                        expiredQuantity = expiredQty,
                         reorderLevel = inv.ReorderLevel,
                         pharmacyName = br.PharmacyName,
                         branchName = br.BranchName
                     });
 
-                    await DispatchToAdminsAsync(
-                        branchAdmins, adminSettings, br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
+                    var oosMessage = expiredQty > 0 && inv.AvailableStock > 0
+                        ? $"{inv.MedicineName} has 0 saleable units at {br.BranchName} ({expiredQty} expired unit(s) excluded from {inv.AvailableStock} on hand)."
+                        : $"{inv.MedicineName} is out of stock at {br.BranchName} (available: {effectiveAvailable}).";
+
+                    await DispatchToBranchRecipientsAsync(
+                        branchAdmins, adminSettings, branchPharmacists, pharmacistPrefs,
+                        br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
                         type: "OutOfStock",
                         severity: "Critical",
                         refType: "Inventory",
                         refId: inv.Id,
                         dedupeKey: $"inv:oos:{br.PharmacyId}:{br.BranchId}:{inv.MedicineId}:a{alert.Id}",
                         title: $"Out of Stock: {inv.MedicineName}",
-                        message: $"{inv.MedicineName} is out of stock at {br.BranchName} (available: {inv.AvailableStock}).",
+                        message: oosMessage,
                         emailSubject: $"Critical Alert: {inv.MedicineName} is out of stock",
                         metadataJson: metadata,
                         now: now,
                         ct: ct);
                 }
-                else if (inv.AvailableStock <= inv.ReorderLevel)
+                else if (effectiveAvailable <= inv.ReorderLevel)
                 {
                     foreach (var oldOos in activeStockAlerts.Where(a => a.MedicineId == inv.MedicineId && a.AlertType == "OutOfStock"))
                     {
@@ -135,7 +169,7 @@ public sealed class AdminNotificationService(
                             BranchId = br.BranchId,
                             MedicineId = inv.MedicineId,
                             AlertType = "LowStock",
-                            Message = $"Available stock is {inv.AvailableStock} (minimum: {inv.ReorderLevel}).",
+                            Message = $"Available saleable stock is {effectiveAvailable} (minimum: {inv.ReorderLevel}).",
                             CreatedAt = now
                         };
                         db.PharmacyAlerts.Add(alert);
@@ -146,21 +180,24 @@ public sealed class AdminNotificationService(
                     {
                         medicineId = inv.MedicineId,
                         medicineName = inv.MedicineName,
-                        availableQuantity = inv.AvailableStock,
+                        availableQuantity = effectiveAvailable,
+                        physicalAvailableQuantity = inv.AvailableStock,
+                        expiredQuantity = expiredQty,
                         reorderLevel = inv.ReorderLevel,
                         pharmacyName = br.PharmacyName,
                         branchName = br.BranchName
                     });
 
-                    await DispatchToAdminsAsync(
-                        branchAdmins, adminSettings, br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
+                    await DispatchToBranchRecipientsAsync(
+                        branchAdmins, adminSettings, branchPharmacists, pharmacistPrefs,
+                        br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
                         type: "LowStock",
                         severity: "High",
                         refType: "Inventory",
                         refId: inv.Id,
                         dedupeKey: $"inv:low:{br.PharmacyId}:{br.BranchId}:{inv.MedicineId}:a{alert.Id}",
                         title: $"Low Stock: {inv.MedicineName}",
-                        message: $"{inv.MedicineName} is low on stock at {br.BranchName} ({inv.AvailableStock} remaining, minimum {inv.ReorderLevel}).",
+                        message: $"{inv.MedicineName} is low on stock at {br.BranchName} ({effectiveAvailable} remaining, minimum {inv.ReorderLevel}).",
                         emailSubject: $"PMS Alert: {inv.MedicineName} stock below minimum level",
                         metadataJson: metadata,
                         now: now,
@@ -176,9 +213,10 @@ public sealed class AdminNotificationService(
             }
 
             // 2. Batch Near-Expiry & ExpiredStock
+            var defaultBranchWarningDays = Math.Clamp(branchSetting?.ExpiryAlertHorizonDays ?? 30, 1, 365);
             var maxWarningDays = branchAdmins
-                .Select(a => adminSettings.TryGetValue(a.Id, out var s) ? Math.Clamp(s.ExpiryWarningDays, 1, 365) : (branchSetting?.ExpiryAlertHorizonDays ?? 30))
-                .DefaultIfEmpty(30)
+                .Select(a => adminSettings.TryGetValue(a.Id, out var s) ? Math.Clamp(s.ExpiryWarningDays, 1, 365) : defaultBranchWarningDays)
+                .DefaultIfEmpty(defaultBranchWarningDays)
                 .Max();
             var horizonLimit = today.AddDays(maxWarningDays);
 
@@ -249,8 +287,9 @@ public sealed class AdminNotificationService(
                         branchName = br.BranchName
                     });
 
-                    await DispatchToAdminsAsync(
-                        branchAdmins, adminSettings, br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
+                    await DispatchToBranchRecipientsAsync(
+                        branchAdmins, adminSettings, branchPharmacists, pharmacistPrefs,
+                        br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
                         type: "ExpiredStock",
                         severity: "Critical",
                         refType: "InventoryBatch",
@@ -309,14 +348,19 @@ public sealed class AdminNotificationService(
                     {
                         var warnDays = adminSettings.TryGetValue(a.Id, out var s)
                             ? Math.Clamp(s.ExpiryWarningDays, 1, 365)
-                            : (branchSetting?.ExpiryAlertHorizonDays ?? 30);
+                            : defaultBranchWarningDays;
                         return daysToExpiry <= warnDays;
                     }).ToList();
 
-                    if (eligibleAdmins.Count > 0)
+                    var eligiblePharmacists = daysToExpiry <= maxWarningDays
+                        ? branchPharmacists
+                        : new List<User>();
+
+                    if (eligibleAdmins.Count > 0 || eligiblePharmacists.Count > 0)
                     {
-                        await DispatchToAdminsAsync(
-                            eligibleAdmins, adminSettings, br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
+                        await DispatchToBranchRecipientsAsync(
+                            eligibleAdmins, adminSettings, eligiblePharmacists, pharmacistPrefs,
+                            br.PharmacyId, br.PharmacyName, br.BranchId, br.BranchName,
                             type: "NearExpiry",
                             severity: severity,
                             refType: "InventoryBatch",
@@ -520,7 +564,7 @@ public sealed class AdminNotificationService(
             var recipientName = await db.Users.AsNoTracking()
                 .Where(u => u.Id == outbox.RecipientUserId)
                 .Select(u => u.Name)
-                .FirstOrDefaultAsync(ct) ?? "Pharmacy Admin";
+                .FirstOrDefaultAsync(ct) ?? "Pharmacy Staff";
 
             await emailService.SendHtmlEmailAsync(outbox.RecipientEmail, recipientName, outbox.Subject, outbox.HtmlBody);
             outbox.Status = NotificationEmailOutbox.StatusSent;
@@ -550,9 +594,11 @@ public sealed class AdminNotificationService(
         }
     }
 
-    private async Task DispatchToAdminsAsync(
+    private async Task DispatchToBranchRecipientsAsync(
         List<User> admins,
-        Dictionary<int, AdminNotificationSetting> settingsMap,
+        Dictionary<int, AdminNotificationSetting> adminSettingsMap,
+        List<User> pharmacists,
+        Dictionary<int, PharmacistNotificationPreference> pharmacistPrefsMap,
         int pharmacyId,
         string pharmacyName,
         int branchId,
@@ -569,15 +615,91 @@ public sealed class AdminNotificationService(
         DateTime now,
         CancellationToken ct)
     {
-        foreach (var admin in admins)
+        if (admins.Count > 0)
         {
-            settingsMap.TryGetValue(admin.Id, out var pref);
-            var (inAppEnabled, emailEnabled) = IsEnabled(pref, type);
+            await DispatchToUsersAsync(
+                admins,
+                userId =>
+                {
+                    adminSettingsMap.TryGetValue(userId, out var pref);
+                    return IsEnabled(pref, type);
+                },
+                pharmacyId, pharmacyName, branchId, branchName,
+                type, severity, refType, refId, dedupeKey,
+                title, message, emailSubject, metadataJson, now, ct);
+        }
+
+        if (pharmacists.Count > 0)
+        {
+            await DispatchToUsersAsync(
+                pharmacists,
+                userId =>
+                {
+                    pharmacistPrefsMap.TryGetValue(userId, out var pref);
+                    return IsPharmacistEnabled(pref, type);
+                },
+                pharmacyId, pharmacyName, branchId, branchName,
+                type, severity, refType, refId, dedupeKey,
+                title, message, emailSubject, metadataJson, now, ct);
+        }
+    }
+
+    private Task DispatchToAdminsAsync(
+        List<User> admins,
+        Dictionary<int, AdminNotificationSetting> settingsMap,
+        int pharmacyId,
+        string pharmacyName,
+        int branchId,
+        string branchName,
+        string type,
+        string severity,
+        string refType,
+        int refId,
+        string dedupeKey,
+        string title,
+        string message,
+        string emailSubject,
+        string metadataJson,
+        DateTime now,
+        CancellationToken ct) =>
+        DispatchToUsersAsync(
+            admins,
+            userId =>
+            {
+                settingsMap.TryGetValue(userId, out var pref);
+                return IsEnabled(pref, type);
+            },
+            pharmacyId, pharmacyName, branchId, branchName,
+            type, severity, refType, refId, dedupeKey,
+            title, message, emailSubject, metadataJson, now, ct);
+
+    private async Task DispatchToUsersAsync(
+        List<User> recipients,
+        Func<int, (bool InApp, bool Email)> getChannelFlags,
+        int pharmacyId,
+        string pharmacyName,
+        int branchId,
+        string branchName,
+        string type,
+        string severity,
+        string refType,
+        int refId,
+        string dedupeKey,
+        string title,
+        string message,
+        string emailSubject,
+        string metadataJson,
+        DateTime now,
+        CancellationToken ct)
+    {
+        foreach (var recipient in recipients)
+        {
+            var (inAppEnabled, emailEnabled) = getChannelFlags(recipient.Id);
 
             if (inAppEnabled)
             {
                 var exists = await db.PharmacyNotifications.AsNoTracking()
-                    .AnyAsync(n => n.DeduplicationKey == dedupeKey && n.UserId == admin.Id, ct);
+                    .AnyAsync(n => n.DeduplicationKey == dedupeKey && n.UserId == recipient.Id, ct);
                 if (!exists)
                 {
                     db.PharmacyNotifications.Add(new PharmacyNotification
@@ -585,10 +707,10 @@ public sealed class AdminNotificationService(
                         Title = title,
                         Message = message,
                         RecipientType = "User",
-                        RecipientRole = null,
+                        RecipientRole = recipient.Role,
                         PharmacyId = pharmacyId,
                         BranchId = branchId,
-                        UserId = admin.Id,
+                        UserId = recipient.Id,
                         CreatedByUserId = 0,
                         SenderLabel = "System",
                         Category = type,
@@ -605,9 +727,9 @@ public sealed class AdminNotificationService(
                 }
             }
 
-            if (emailEnabled && !string.IsNullOrWhiteSpace(admin.Email))
+            if (emailEnabled && !string.IsNullOrWhiteSpace(recipient.Email))
             {
-                var emailDedupe = $"{dedupeKey}:u{admin.Id}";
+                var emailDedupe = $"{dedupeKey}:u{recipient.Id}";
                 var emailExists = await db.NotificationEmailOutboxes.AsNoTracking()
                     .AnyAsync(o => o.DeduplicationKey == emailDedupe, ct);
                 if (!emailExists)
@@ -616,8 +738,8 @@ public sealed class AdminNotificationService(
                     db.NotificationEmailOutboxes.Add(new NotificationEmailOutbox
                     {
                         DeduplicationKey = emailDedupe,
-                        RecipientUserId = admin.Id,
-                        RecipientEmail = admin.Email,
+                        RecipientUserId = recipient.Id,
+                        RecipientEmail = recipient.Email,
                         PharmacyId = pharmacyId,
                         BranchId = branchId,
                         NotificationType = type,
@@ -632,6 +754,14 @@ public sealed class AdminNotificationService(
             }
         }
     }
+
+    private static (bool InApp, bool Email) IsPharmacistEnabled(PharmacistNotificationPreference? p, string type) =>
+        type switch
+        {
+            "LowStock" or "OutOfStock" => ((p?.LowStock ?? true) && (p?.MedicineStock ?? true), (p?.LowStock ?? true) && (p?.MedicineStock ?? true)),
+            "NearExpiry" or "ExpiredStock" => (p?.ExpiryAlerts ?? true, p?.ExpiryAlerts ?? true),
+            _ => (true, false)
+        };
 
     private static (bool InApp, bool Email) IsEnabled(AdminNotificationSetting? s, string type) =>
         type switch

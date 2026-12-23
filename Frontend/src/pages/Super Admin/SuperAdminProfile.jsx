@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { clearApiCaches, logoutPharmacist, logoutPharmacyAdmin, logoutSuperAdmin } from '../../config/api'
 import { clearNotificationCount } from '../../services/notificationManager'
@@ -22,10 +22,16 @@ import {
   FaKey as LuKeyRound,
   FaSignOutAlt as LuLogOut,
   FaEnvelope as LuMail,
+  FaPlus as LuPlus,
   FaShieldAlt as LuShieldCheck,
   FaStethoscope as LuStethoscope,
+  FaTrash as LuTrash2,
   FaUserCircle as LuUserRound,
 } from 'react-icons/fa'
+
+const ALLOWED_PHOTO_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp'])
+const ALLOWED_PHOTO_EXT = /\.(jpe?g|png|webp)$/i
+const MAX_PHOTO_SIZE_BYTES = 5 * 1024 * 1024 // 5 MB
 
 function readStoredUser(key) {
   const value = sessionStorage.getItem(key) || localStorage.getItem(key)
@@ -41,8 +47,64 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const photoInputRef = useRef(null)
+  const photoUrlRef = useRef('')
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState('')
+  const [photoFileName, setPhotoFileName] = useState('')
+  const [photoError, setPhotoError] = useState('')
+  const [photoNotice, setPhotoNotice] = useState('')
   const isPharmacyAdmin = roleType === 'pharmacy-admin'
   const isPharmacist = roleType === 'pharmacist'
+
+  useEffect(() => {
+    return () => {
+      if (photoUrlRef.current) {
+        URL.revokeObjectURL(photoUrlRef.current)
+        photoUrlRef.current = ''
+      }
+    }
+  }, [])
+
+  function handlePhotoSelect(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    const type = String(file.type || '').toLowerCase()
+    const fileName = String(file.name || '')
+    const isValidFormat = type ? ALLOWED_PHOTO_TYPES.has(type) : ALLOWED_PHOTO_EXT.test(fileName)
+    if (!isValidFormat || (fileName && !ALLOWED_PHOTO_EXT.test(fileName))) {
+      setPhotoNotice('')
+      setPhotoError('Unsupported file format. Please choose a JPG, JPEG, PNG, or WEBP image.')
+      return
+    }
+    if (file.size > MAX_PHOTO_SIZE_BYTES) {
+      setPhotoNotice('')
+      setPhotoError('Image is too large. Please select a file smaller than 5 MB.')
+      return
+    }
+
+    if (photoUrlRef.current) {
+      URL.revokeObjectURL(photoUrlRef.current)
+    }
+    const nextUrl = URL.createObjectURL(file)
+    photoUrlRef.current = nextUrl
+    setPhotoPreviewUrl(nextUrl)
+    setPhotoFileName(fileName)
+    setPhotoError('')
+    setPhotoNotice('Preview updated. Profile photo upload API is not configured on the backend yet, so this image is preview-only.')
+  }
+
+  function handleRemovePhoto() {
+    if (photoUrlRef.current) {
+      URL.revokeObjectURL(photoUrlRef.current)
+      photoUrlRef.current = ''
+    }
+    setPhotoPreviewUrl('')
+    setPhotoFileName('')
+    setPhotoError('')
+    setPhotoNotice('Profile photo removed. Default initials avatar restored.')
+  }
 
   const tab = searchParams.get('tab') === 'password' ? 'password' : initialTab
 
@@ -136,7 +198,7 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
   //       <SuperAdminSidebar activeLabel="" />
   //     )}
   return (
-    <div className={`profile-page profile-super-admin-shell${sidebarOpen ? ' sidebar-open' : ''}`}>
+    <div className={`profile-page profile-super-admin-shell${!isPharmacyAdmin && !isPharmacist ? ' role-super-admin' : ''}${sidebarOpen ? ' sidebar-open' : ''}`}>
 
       {isPharmacist ? (
         <PharmacistSidebar activeLabel="" />
@@ -172,17 +234,39 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
 
         {/* CMS PROFILE UI - layout only. Existing routes/APIs/password logic remain unchanged. */}
         <div className="profile-content-wrap">
-          <section className="profile-hero">
+          <div className="profile-top-actions">
             <button type="button" className="profile-back-btn" onClick={() => navigate(isPharmacist ? '/pharmacist/dashboard' : isPharmacyAdmin ? '/admin/dashboard' : '/super-admin/dashboard')} aria-label="Go back" title="Return to previous screen">
               <LuArrowLeft size={16} />
               <span>Back</span>
             </button>
+          </div>
 
+          <section className="profile-hero">
             <div className="profile-hero-avatar-wrap">
-              <div className="profile-hero-avatar">{initials}</div>
-              <span className="profile-hero-role-badge">
-                <LuActivity size={12} />
-              </span>
+              <div className={`profile-hero-avatar${photoPreviewUrl ? ' has-photo' : ''}`}>
+                {photoPreviewUrl ? (
+                  <img src={photoPreviewUrl} alt={`${name} profile`} className="profile-hero-avatar-img" />
+                ) : (
+                  initials
+                )}
+              </div>
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                hidden
+                aria-label="Choose profile picture"
+                onChange={handlePhotoSelect}
+              />
+              <button
+                type="button"
+                className="profile-avatar-upload-btn"
+                onClick={() => photoInputRef.current?.click()}
+                aria-label={photoPreviewUrl ? 'Change profile picture' : 'Upload profile picture'}
+                title={photoPreviewUrl ? 'Change profile picture' : 'Upload profile picture'}
+              >
+                <LuPlus size={11} />
+              </button>
             </div>
 
             <div className="profile-hero-info">
@@ -201,6 +285,27 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
                 <LuMail size={13} />
                 {email}
               </p>
+              {(photoPreviewUrl || photoError || photoNotice) ? (
+                <div className="profile-photo-meta">
+                  {photoPreviewUrl ? (
+                    <button
+                      type="button"
+                      className="profile-avatar-remove-btn"
+                      onClick={handleRemovePhoto}
+                    >
+                      <LuTrash2 size={11} />
+                      <span>Remove Photo</span>
+                    </button>
+                  ) : null}
+                  {photoError ? (
+                    <span className="profile-photo-msg is-error" role="alert">{photoError}</span>
+                  ) : photoNotice ? (
+                    <span className="profile-photo-msg is-notice" role="status">
+                      {photoNotice}{photoFileName ? ` (${photoFileName})` : ''}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
 
             <div className="profile-hero-ecg" aria-hidden="true">
@@ -224,7 +329,6 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
                   <strong>My Profile</strong>
                   <small>Clinical ID &amp; Credentials</small>
                 </span>
-                {tab === 'profile' ? <span className="profile-tab-indicator" /> : null}
               </button>
 
               <button type="button" className={`profile-tab-btn ${tab === 'password' ? 'active' : ''}`} onClick={() => navigate(passwordPath)} title="Update access password">
@@ -233,7 +337,6 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
                   <strong>Change Password</strong>
                   <small>Security &amp; HIPAA Vault</small>
                 </span>
-                {tab === 'password' ? <span className="profile-tab-indicator" /> : null}
               </button>
 
               <button type="button" className="profile-tab-btn danger" onClick={logout} title="End current clinical session">

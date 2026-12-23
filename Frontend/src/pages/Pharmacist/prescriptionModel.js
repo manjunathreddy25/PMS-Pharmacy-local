@@ -4,7 +4,7 @@ import { checkBatchEligibility, expiryDateIso } from '../../components/expiryAle
 function recordKey() { return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}` }
 
 export function newMedicine() {
-  return { key: recordKey(), medicineId: null, medicineName: '', strength: '', morning: '', afternoon: '', evening: '', days: '1', quantity: '', unitPrice: '', gstApplicable: false, gstRate: '0', instructions: '' }
+  return { key: recordKey(), medicineId: null, medicineName: '', strength: '', availableStock: null, morning: '', afternoon: '', evening: '', days: '1', quantity: '', unitPrice: '', gstApplicable: false, gstRate: '0', instructions: '' }
 }
 
 export function newPrescription() {
@@ -15,6 +15,7 @@ export function updateMedicine(row, field, value) {
   const next = { ...row, [field]: value }
   if (['medicineName', 'strength'].includes(field) && value !== row[field]) {
     next.medicineId = null
+    next.availableStock = null
     next.gstApplicable = false
     next.gstRate = '0'
   }
@@ -223,8 +224,18 @@ export function normalizeMedicineOption(item, defaultGstRate = 0) {
     }
   }
 
-  const stockVal = item.stock ?? item.quantity ?? item.currentStock ?? item.availableQuantity ?? item.availableStock ?? null
-  const stock = stockVal != null && !Number.isNaN(Number(stockVal)) ? Number(stockVal) : null
+  const stockVal =
+    item.availableStock ??
+    item.AvailableStock ??
+    item.currentStock ??
+    item.CurrentStock ??
+    item.stockQuantity ??
+    item.StockQuantity ??
+    item.stock ??
+    item.quantity ??
+    item.availableQuantity ??
+    null
+  const stock = stockVal != null && stockVal !== '' && !Number.isNaN(Number(stockVal)) ? Number(stockVal) : null
 
   const id = String(
     item.id ||
@@ -257,6 +268,7 @@ export function normalizeMedicineOption(item, defaultGstRate = 0) {
     strength,
     unitPrice,
     stock,
+    availableStock: stock,
     category: item.category || item.categoryName || '',
     batchNumber: item.batchNumber || item.batchNo || '',
     expiryDate: expiryDateIso(item),

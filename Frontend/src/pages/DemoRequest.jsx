@@ -14,7 +14,7 @@ function responseData(response) {
 }
 
 function DemoLogo() {
-  return <PublicBrandLogo maxWidth={124} maxHeight={40} />
+  return <PublicBrandLogo showText={false} maxWidth={150} maxHeight={42} />
 }
 
 export default function DemoRequest() {
@@ -152,7 +152,7 @@ export default function DemoRequest() {
           {result.demoVideoUrl && <a className="demo-submit" href={result.demoVideoUrl} target="_blank" rel="noreferrer">Watch the walkthrough now →</a>}
           <Link className="demo-request-back" to="/">Return to home</Link>
         </div> : <>
-          <div className="demo-card-heading"><span className="pms-eyebrow">Request your demo</span><h2 id="demo-form-title">Tell us how to reach you</h2><p>Fields marked with * are required.</p></div>
+          <div className="demo-card-heading"><span className="pms-eyebrow">Request your demo</span><h2 id="demo-form-title">Tell us how to reach you</h2></div>
           <form className="demo-request-form" onSubmit={handleSubmit}>
             <label>Full name *<input autoComplete="name" required maxLength={120} value={form.fullName} onChange={update('fullName')} placeholder="Your name" /></label>
             <label>Your role *<select required value={form.role} onChange={update('role')}><option value="" disabled>Select your role</option><option>Pharmacy Owner</option><option>Hospital Administrator</option><option>Pharmacist</option><option>IT / Operations Manager</option><option>Other</option></select></label>

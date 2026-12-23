@@ -26,27 +26,12 @@ function getStoredAppName() {
   return ''
 }
 
-function getStoredPharmacyTitle() {
-  try {
-    const assignment = JSON.parse(localStorage.getItem('pharmacyAdminAssignment') || sessionStorage.getItem('pharmacyAdminAssignment') || '{}')
-    const user = JSON.parse(localStorage.getItem('pharmacyAdminUser') || sessionStorage.getItem('pharmacyAdminUser') || '{}')
-    if (assignment?.pharmacyId && assignment?.pharmacyName) {
-      return assignment.pharmacyName
-    }
-    if (user?.pharmacyId && user?.pharmacyName) {
-      return user.pharmacyName
-    }
-  } catch { /* ignore storage errors */ }
-  return ''
-}
-
-function AdminSidebar({ activeLabel, hospitalName = 'PMS', branchName = 'Admin Console' }) {
+function AdminSidebar({ activeLabel, hospitalName = 'PMS' }) {
   const navigate = useNavigate()
   const location = useLocation()
   const branding = useBranding()
   const [localAppName, setLocalAppName] = useState(getStoredAppName)
   const appName = branding?.pharmacyName || branding?.appName || localAppName
-  const [currentPharmacyName, setCurrentPharmacyName] = useState(() => getStoredPharmacyTitle() || branchName || 'Admin Console')
   const [permissions, setPermissions] = useState(readAdminPermissions)
 
   useEffect(() => {
@@ -59,18 +44,6 @@ function AdminSidebar({ activeLabel, hospitalName = 'PMS', branchName = 'Admin C
       }
     }
 
-    function handlePharmacySettings(e) {
-      const detail = e.detail || {}
-      if (detail.pharmacyName) {
-        setCurrentPharmacyName(detail.pharmacyName)
-      } else if (typeof detail === 'string') {
-        setCurrentPharmacyName(detail)
-      } else {
-        const title = getStoredPharmacyTitle()
-        if (title) setCurrentPharmacyName(title)
-      }
-    }
-
     function handlePermissionsUpdate() {
       setPermissions(readAdminPermissions())
     }
@@ -78,19 +51,14 @@ function AdminSidebar({ activeLabel, hospitalName = 'PMS', branchName = 'Admin C
     function handleStorage(e) {
       if (e?.key && !['pms_app_name', 'pms_system_settings', 'pharmacyAdminAssignment', 'pharmacyAdminUser'].includes(e.key)) return
       handleSettings({})
-      handlePharmacySettings({})
     }
 
     window.addEventListener('pms:settings-updated', handleSettings)
-    window.addEventListener('pms:settings-updated', handlePharmacySettings)
-    window.addEventListener('pms:pharmacy-settings-updated', handlePharmacySettings)
     window.addEventListener('pms:appname-changed', handleSettings)
     window.addEventListener('pms:permissions-updated', handlePermissionsUpdate)
     window.addEventListener('storage', handleStorage)
     return () => {
       window.removeEventListener('pms:settings-updated', handleSettings)
-      window.removeEventListener('pms:settings-updated', handlePharmacySettings)
-      window.removeEventListener('pms:pharmacy-settings-updated', handlePharmacySettings)
       window.removeEventListener('pms:appname-changed', handleSettings)
       window.removeEventListener('pms:permissions-updated', handlePermissionsUpdate)
       window.removeEventListener('storage', handleStorage)
@@ -108,12 +76,21 @@ function AdminSidebar({ activeLabel, hospitalName = 'PMS', branchName = 'Admin C
   return (
     <aside className="branch-admin-sidebar" aria-label="Admin navigation">
       {/* Brand Header */}
-      <div className="branch-admin-brand" onClick={() => navigate('/admin/dashboard')} role="button" tabIndex={0}>
-        <PmsBrandLogo scope="pharmacy" className="branch-admin-brand-mark" alt={`${appName || hospitalName || 'PMS'} logo`} />
-        <div className="branch-admin-brand-copy">
-          <strong>{appName || hospitalName || 'PMS'}</strong>
-          <small title={currentPharmacyName || branchName || undefined}>Admin Console</small>
-        </div>
+      <div
+        className="branch-admin-brand"
+        onClick={() => navigate('/admin/dashboard')}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('/admin/dashboard') } }}
+        role="button"
+        tabIndex={0}
+        aria-label="Go to dashboard"
+      >
+        <PmsBrandLogo
+          scope="pharmacy"
+          className="branch-admin-brand-mark"
+          alt={`${appName || hospitalName || 'PMS'} logo`}
+          expandedMaxWidth={190}
+          expandedMaxHeight={48}
+        />
       </div>
 
       {/* Main Navigation */}

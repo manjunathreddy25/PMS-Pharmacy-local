@@ -80,6 +80,13 @@ function AdminLayout({ activeLabel, title, subtitle, headerAction, children }) {
             : Object.keys(backendPerms || {})
           ).map((k) => canonicalModule(k)).filter(Boolean)
         )
+        const existingPermissions = readAdminPermissions() || {}
+        const effectivePermissions = { ...existingPermissions }
+        Object.keys(normalizedBackend).forEach((module) => {
+          if (serverModules.has(module)) {
+            effectivePermissions[module] = normalizedBackend[module]
+          }
+        })
         for (const store of [sessionStorage, localStorage]) {
           const raw = store.getItem('pharmacyAdminUser')
           if (!raw) continue
@@ -89,8 +96,8 @@ function AdminLayout({ activeLabel, title, subtitle, headerAction, children }) {
             const email = String(parsed?.email || '').trim().toLowerCase()
             store.setItem('pharmacyAdminUser', JSON.stringify({
               ...parsed,
-              permissions: backendPerms,
-              modulePermissions: backendPerms,
+              permissions: effectivePermissions,
+              modulePermissions: effectivePermissions,
             }))
             for (const key of [adminId ? `pms_admin_permissions_${adminId}` : '', email ? `pms_admin_permissions_${email}` : ''].filter(Boolean)) {
               const cachedRaw = store.getItem(key)
@@ -108,7 +115,7 @@ function AdminLayout({ activeLabel, title, subtitle, headerAction, children }) {
             // Ignore malformed storage entry
           }
         }
-        setPermissions(readAdminPermissions())
+        setPermissions(effectivePermissions)
         window.dispatchEvent(new CustomEvent('pms:permissions-updated'))
       })
       .catch(() => {})

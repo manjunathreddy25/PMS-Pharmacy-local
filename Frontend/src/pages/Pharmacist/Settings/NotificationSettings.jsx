@@ -16,12 +16,14 @@ import {
 export default function NotificationSettings() {
   const { showToast } = useToast()
   const [prefs, setPrefs] = useState(getPharmacistNotificationPreferences)
+  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
     let active = true
+    setLoading(true)
     getPharmacistNotificationPreferencesApi()
       .then((res) => {
         if (!active || !res) return
@@ -31,8 +33,12 @@ export default function NotificationSettings() {
           setPrefs(synced)
         }
       })
-      .catch(() => {
-        // Keep stored preferences if server is temporarily unavailable.
+      .catch((err) => {
+        if (!active) return
+        setError(err?.message || 'Unable to load notification preferences from the server. Showing last saved local values.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
       })
     return () => {
       active = false
@@ -63,14 +69,13 @@ export default function NotificationSettings() {
       setStatusMessage(msg)
       showToast(msg)
     } catch (err) {
-      if (err?.status === 404 || err?.status === 405 || err?.status === 501 || !err?.status) {
-        const saved = savePharmacistNotificationPreferences(nextPrefs)
-        setPrefs(saved)
-        setStatusMessage(successMessage)
-        showToast(successMessage)
-      } else {
-        setError(err?.message || 'Unable to save notification preferences.')
-      }
+      const saved = savePharmacistNotificationPreferences(nextPrefs)
+      setPrefs(saved)
+      const msg = err?.status === 404 || err?.status === 405 || err?.status === 501
+        ? 'Server endpoint unavailable. Preferences were saved locally in this browser only.'
+        : (err?.message || 'Unable to save notification preferences to the server. Changes were kept locally only.')
+      setError(msg)
+      showToast(msg, 'error')
     } finally {
       setSaving(false)
     }
@@ -141,17 +146,21 @@ export default function NotificationSettings() {
 
         <div className="pharm-settings-actions-bar">
           <p className="pharm-settings-note">
-            Saved to your pharmacist account; server-side notification delivery respects your enabled alert categories.
+            {loading
+              ? 'Loading preferences from server… '
+              : ''}
+            In-app alert categories sync with your pharmacist account. Email notification toggles and test-email delivery for pharmacists are not yet exposed by the backend API.
           </p>
           <div className="pharm-settings-actions-group">
             <button
               type="button"
               className="pharm-settings-btn-secondary"
               onClick={handleReset}
+              disabled={saving || loading}
             >
               Reset to Default
             </button>
-            <button type="submit" className="pharm-settings-btn-primary" disabled={saving}>
+            <button type="submit" className="pharm-settings-btn-primary" disabled={saving || loading}>
               {saving ? 'Saving...' : 'Save Preferences'}
             </button>
           </div>

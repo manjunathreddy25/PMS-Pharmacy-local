@@ -19,7 +19,7 @@ export async function ensureMedicineCatalogReference() {
   }
   return medicineCatalogPromise
 }
-const DEFAULT_API_BASE_URL = 'https://fiddling-suitably-cusp.ngrok-free.dev'
+const DEFAULT_API_BASE_URL = 'https://buffalo-abruptly-mushiness.ngrok-free.dev'
 const DEFAULT_API_ASSET_BASE_URL = DEFAULT_API_BASE_URL
 
 const env = typeof globalThis.process !== 'undefined' ? globalThis.process.env : {}

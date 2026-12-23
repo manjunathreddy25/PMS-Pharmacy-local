@@ -215,8 +215,10 @@ export default function Settings() {
     expiryWarningDays: 30,
   })
   const [notifLoaded, setNotifLoaded] = useState(false)
+  const [notifLoading, setNotifLoading] = useState(false)
   const [notifError, setNotifError] = useState('')
   const [testingEmail, setTestingEmail] = useState(false)
+  const [testEmailStatus, setTestEmailStatus] = useState('')
 
   const [savedPharmacyLogo, setSavedPharmacyLogo] = useState(null)
   const [pendingPharmacyLogo, setPendingPharmacyLogo] = useState(null)
@@ -427,6 +429,7 @@ export default function Settings() {
   }
 
   async function loadNotificationSettings() {
+    setNotifLoading(true)
     setNotifError('')
     try {
       const res = await getAdminNotificationSettings()
@@ -451,6 +454,8 @@ export default function Settings() {
     } catch (error) {
       setNotifLoaded(false)
       setNotifError(error?.message || 'Unable to load notification preferences from the backend.')
+    } finally {
+      setNotifLoading(false)
     }
   }
 
@@ -463,14 +468,34 @@ export default function Settings() {
 
   async function handleSendTestEmail() {
     setTestingEmail(true)
+    setTestEmailStatus('')
     setSettingsFeedback({ type: '', message: '' })
     try {
       const res = await sendAdminTestNotificationEmail()
-      const msg = res?.message || 'Test email queued successfully.'
-      setSettingsFeedback({ type: 'success', message: msg })
+      if (res?.success === false) {
+        const failMsg = res?.message || 'Test email delivery failed.'
+        setTestEmailStatus('Failed')
+        setSettingsFeedback({ type: 'error', message: failMsg })
+        showToast(failMsg, 'error')
+        return
+      }
+      const deliveryStatus = String(res?.emailStatus || res?.EmailStatus || '').trim()
+      const lowerStatus = deliveryStatus.toLowerCase()
+      if (lowerStatus === 'failed' || lowerStatus === 'error') {
+        const failMsg = res?.message || 'Test email could not be delivered.'
+        setTestEmailStatus('Failed')
+        setSettingsFeedback({ type: 'error', message: failMsg })
+        showToast(failMsg, 'error')
+        return
+      }
+      const resolvedLabel = lowerStatus === 'sent' ? 'Sent' : deliveryStatus === 'Pending' || lowerStatus === 'queued' ? 'Pending' : (deliveryStatus || 'Queued')
+      const msg = res?.message || (resolvedLabel === 'Sent' ? 'Test email sent successfully.' : 'Test email queued for delivery.')
+      setTestEmailStatus(resolvedLabel)
+      setSettingsFeedback({ type: 'success', message: `${msg} (Status: ${resolvedLabel})` })
       showToast(msg)
     } catch (error) {
       const msg = error?.message || 'Failed to send test email.'
+      setTestEmailStatus('Failed')
       setSettingsFeedback({ type: 'error', message: msg })
       showToast(msg, 'error')
     } finally {
@@ -1480,15 +1505,20 @@ export default function Settings() {
                       Resolved from your authenticated Admin profile. Email alerts are delivered via the backend notification outbox.
                     </small>
                     {adminRecipientEmail ? (
-                      <div style={{ marginTop: '10px' }}>
+                      <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                         <button
                           type="button"
                           className="admin-payment-secondary"
                           onClick={handleSendTestEmail}
-                          disabled={testingEmail}
+                          disabled={testingEmail || notifLoading}
                         >
                           {testingEmail ? 'Sending Test Email...' : 'Send Test Email'}
                         </button>
+                        {testEmailStatus ? (
+                          <small className="admin-notif-meta-hint" role="status">
+                            Delivery status: <strong>{testEmailStatus}</strong>
+                          </small>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
@@ -1514,7 +1544,11 @@ export default function Settings() {
                   </div>
                 </div>
 
-                {!notifLoaded && notifError ? (
+                {notifLoading ? (
+                  <div className="admin-notif-banner" role="status">
+                    <span>Loading notification settings from server...</span>
+                  </div>
+                ) : !notifLoaded && notifError ? (
                   <div className="admin-notif-banner is-error" role="alert">
                     <span>{notifError}</span>
                     <button type="button" className="admin-payment-secondary" onClick={loadNotificationSettings}>Retry Load</button>
@@ -1626,7 +1660,7 @@ export default function Settings() {
                 </div>
 
                 <div className="settings-save-bar">
-                  <button type="submit" disabled={saving}>
+                  <button type="submit" disabled={saving || notifLoading}>
                     {saving ? 'Saving Changes...' : 'Save Settings'}
                   </button>
                 </div>

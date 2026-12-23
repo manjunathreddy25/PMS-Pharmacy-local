@@ -65,18 +65,28 @@ async function fetchAvailableMedicines(options = {}, onPage, search = '') {
   const list = body?.medicines ?? body?.items ?? (Array.isArray(body) ? body : null)
   if (!Array.isArray(list)) throw new Error('The medicine service returned an invalid list.')
   const detailRows = Array.isArray(stockDetailsRes?.data) ? stockDetailsRes.data : Array.isArray(stockDetailsRes?.items) ? stockDetailsRes.items : []
-  const batchesByMedId = new Map()
+  const stockDetailsByMedId = new Map()
   for (const d of detailRows) {
     const idKey = String(d?.medicineId ?? d?.MedicineId ?? '')
-    if (idKey && Array.isArray(d?.batches || d?.Batches)) {
-      batchesByMedId.set(idKey, d.batches || d.Batches)
-    }
+    if (idKey) stockDetailsByMedId.set(idKey, d)
   }
   const defaultGstRate = resolveDefaultGstRate()
   const medicines = new Map()
   for (const raw of list) {
     const rawIdKey = String(raw?.medicineId ?? raw?.MedicineId ?? raw?.id ?? raw?.Id ?? '')
-    const enrichedRaw = batchesByMedId.has(rawIdKey) ? { ...raw, batches: batchesByMedId.get(rawIdKey) } : raw
+    const detail = stockDetailsByMedId.get(rawIdKey)
+    const enrichedRaw = detail
+      ? {
+          ...raw,
+          ...(Array.isArray(detail?.batches || detail?.Batches) ? { batches: detail.batches || detail.Batches } : {}),
+          ...(detail?.availableStock != null || detail?.AvailableStock != null
+            ? { availableStock: detail.availableStock ?? detail.AvailableStock }
+            : {}),
+          ...(detail?.currentStock != null || detail?.CurrentStock != null
+            ? { currentStock: detail.currentStock ?? detail.CurrentStock }
+            : {}),
+        }
+      : raw
     const medicine = normalizeMedicineOption(enrichedRaw, defaultGstRate)
     if (!medicine) continue
     const key = String(medicine.medicineId || '') + '|' + medicine.name.toLowerCase() + '|' + medicine.strength.toLowerCase()
@@ -112,6 +122,36 @@ async function fetchAvailablePatients(search = '', options = {}) {
     }
   }
   return Array.from(mapById.values()).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function resolveRowAvailableStock(row, availableMeds = []) {
+  const rowName = String(row?.medicineName || '').trim().toLowerCase()
+  const rowStrength = String(row?.strength || '').trim().toLowerCase()
+  const rowId = row?.medicineId != null && row?.medicineId !== '' ? String(row.medicineId) : ''
+  if (!rowName && !rowId) return null
+
+  if (Array.isArray(availableMeds) && availableMeds.length > 0) {
+    const byId = rowId ? availableMeds.find((m) => m.medicineId != null && String(m.medicineId) === rowId) : null
+    const byExact = !byId && rowName
+      ? availableMeds.find((m) =>
+          String(m.name || m.medicineName || '').trim().toLowerCase() === rowName &&
+          (!rowStrength || String(m.strength || '').trim().toLowerCase() === rowStrength)
+        )
+      : null
+    const match = byId || byExact
+    if (match) {
+      const val = match.availableStock ?? match.stock
+      if (val != null && val !== '' && Number.isFinite(Number(val))) {
+        return Math.max(0, Number(val))
+      }
+      return 0
+    }
+  }
+
+  if (row?.availableStock != null && row?.availableStock !== '' && Number.isFinite(Number(row.availableStock))) {
+    return Math.max(0, Number(row.availableStock))
+  }
+  return 0
 }
 
 function activeDraftStorageKey() {
@@ -277,6 +317,10 @@ export default function PrescriptionWorkspace() {
           instructions: m.instructions || '',
           medicineName: medName,
           strength,
+          availableStock:
+            (m.availableStock ?? m.AvailableStock ?? catalogMatch?.availableStock ?? catalogMatch?.stock) != null
+              ? Math.max(0, Number(m.availableStock ?? m.AvailableStock ?? catalogMatch?.availableStock ?? catalogMatch?.stock))
+              : null,
           quantity: String(m.remainingQuantity ?? m.quantity ?? m.prescribedQuantity ?? ''),
           unitPrice: resolvedPrice,
           ...normalizeMedicineGst(hasItemGst ? m : (catalogMatch || m), defaultGstRate),
@@ -319,6 +363,10 @@ export default function PrescriptionWorkspace() {
   const [focusedOptionIndex, setFocusedOptionIndex] = useState(-1)
   const [activeStrengthRow, setActiveStrengthRow] = useState(null)
   const [focusedStrengthIndex, setFocusedStrengthIndex] = useState(-1)
+  const stockRequestRef = useRef({})
+  const stockWarningOpenRef = useRef(false)
+  const [rowStockState, setRowStockState] = useState({})
+  const [stockWarningModal, setStockWarningModal] = useState(null)
   const catalogLoadedRef = useRef(false)
   const loadedRecordKeyRef = useRef(null)
   const availablePatientsRef = useRef([])
@@ -404,6 +452,91 @@ export default function PrescriptionWorkspace() {
     return filterStrengthMatches(queryStr, availableStrengths, currentMedicineName, availableMeds)
   }
 
+  const fetchRowAvailableStock = useCallback(async (rowKey, medicine = {}) => {
+    const medId = medicine?.medicineId != null && medicine.medicineId !== '' ? String(medicine.medicineId) : ''
+    const medName = String(medicine?.name ?? medicine?.medicineName ?? '').trim()
+    const medStrength = String(medicine?.strength ?? '').trim().toLowerCase()
+
+    const reqId = (stockRequestRef.current[rowKey] || 0) + 1
+    stockRequestRef.current[rowKey] = reqId
+
+    if (!medId && !medName) {
+      setRowStockState((prev) => ({
+        ...prev,
+        [rowKey]: { status: 'idle', value: null, error: '' },
+      }))
+      return
+    }
+
+    setRowStockState((prev) => ({
+      ...prev,
+      [rowKey]: { status: 'loading', value: null, error: '' },
+    }))
+
+    try {
+      const response = await getInventoryStockDetails(
+        { pageNumber: 1, pageSize: 50, ...(medName ? { search: medName } : {}) },
+        { authRole: 'pharmacist', cache: 'no-store', maxRetries: 0 }
+      )
+      if (stockRequestRef.current[rowKey] !== reqId) return
+
+      const rows = Array.isArray(response?.data)
+        ? response.data
+        : Array.isArray(response?.Data)
+          ? response.Data
+          : Array.isArray(response?.items)
+            ? response.items
+            : null
+      if (!Array.isArray(rows)) {
+        throw new Error('Unexpected inventory response format.')
+      }
+
+      const byId = medId
+        ? rows.find((item) => String(item?.medicineId ?? item?.MedicineId ?? '') === medId)
+        : null
+      const byExactName = !byId && medName
+        ? rows.find((item) => {
+            const itemName = String(item?.medicineName ?? item?.MedicineName ?? item?.name ?? item?.Name ?? '').trim().toLowerCase()
+            const itemStrength = String(item?.strength ?? item?.Strength ?? '').trim().toLowerCase()
+            return itemName === medName.toLowerCase() && (!medStrength || itemStrength === medStrength)
+          })
+        : null
+      const match = byId || byExactName
+      let confirmedStock = 0
+      if (match) {
+        const raw = match?.availableStock ?? match?.AvailableStock ?? match?.currentStock ?? match?.CurrentStock
+        if (raw === undefined || raw === null || raw === '' || !Number.isFinite(Number(raw))) {
+          throw new Error('Inventory response did not include available stock.')
+        }
+        confirmedStock = Math.max(0, Number(raw))
+      }
+
+      setRowStockState((prev) => ({
+        ...prev,
+        [rowKey]: { status: 'loaded', value: confirmedStock, error: '' },
+      }))
+      change((current) => ({
+        ...current,
+        medicines: current.medicines.map((item) =>
+          item.key === rowKey ? { ...item, availableStock: confirmedStock } : item
+        ),
+      }))
+    } catch (err) {
+      if (stockRequestRef.current[rowKey] !== reqId) return
+      const message = err?.message || 'Unable to fetch available stock.'
+      setRowStockState((prev) => ({
+        ...prev,
+        [rowKey]: { status: 'error', value: null, error: message },
+      }))
+      change((current) => ({
+        ...current,
+        medicines: current.medicines.map((item) =>
+          item.key === rowKey ? { ...item, availableStock: null } : item
+        ),
+      }))
+    }
+  }, [change])
+
   function selectMedicineOption(rowKey, medicine) {
     const eligibility = resolveEligibleBatchForMedicine(medicine)
     if (!eligibility.eligible) {
@@ -430,11 +563,19 @@ export default function PrescriptionWorkspace() {
         if (medicine.unitPrice !== '' && medicine.unitPrice != null) {
           updated = updateMedicine(updated, 'unitPrice', String(medicine.unitPrice))
         }
-        return { ...updated, medicineId: medicine.medicineId ?? null, gstUserToggled: false, ...normalizeMedicineGst(medicine, defaultGstRate) }
+        const nextStock = medicine.availableStock ?? medicine.stock
+        return {
+          ...updated,
+          medicineId: medicine.medicineId ?? null,
+          availableStock: nextStock != null && Number.isFinite(Number(nextStock)) ? Math.max(0, Number(nextStock)) : 0,
+          gstUserToggled: false,
+          ...normalizeMedicineGst(medicine, defaultGstRate),
+        }
       })
     }))
     setActiveAutocompleteRow(null)
     setFocusedOptionIndex(-1)
+    fetchRowAvailableStock(rowKey, medicine)
   }
 
   function selectStrengthOption(rowKey, strengthItem) {
@@ -459,6 +600,8 @@ export default function PrescriptionWorkspace() {
           if (match) {
             matchFound = true
             updated.medicineId = match.medicineId ?? null
+            const matchedStock = match.availableStock ?? match.stock
+            updated.availableStock = matchedStock != null && Number.isFinite(Number(matchedStock)) ? Math.max(0, Number(matchedStock)) : 0
             Object.assign(updated, normalizeMedicineGst(match, defaultGstRate), { gstUserToggled: false })
             const price = match.sellingPrice || match.unitPrice || match.price || match.costPrice
             if (price != null && price !== '') {
@@ -474,6 +617,14 @@ export default function PrescriptionWorkspace() {
     }))
     setActiveStrengthRow(null)
     setFocusedStrengthIndex(-1)
+    const activeRow = latest.current?.medicines?.find((item) => item.key === rowKey)
+    if (activeRow?.medicineName?.trim()) {
+      fetchRowAvailableStock(rowKey, {
+        medicineId: activeRow.medicineId,
+        name: activeRow.medicineName,
+        strength: strengthVal,
+      })
+    }
   }
 
   const requestedRxId = params.get('rxId') || ''
@@ -576,16 +727,47 @@ export default function PrescriptionWorkspace() {
   }, [medicineSearchQuery, medicinesStep, catalogRetry])
 
   useEffect(() => {
+    if (!medicinesStep) return
+    const rows = latest.current?.medicines || []
+    for (const row of rows) {
+      const hasMed = Boolean(String(row.medicineName || '').trim() || row.medicineId)
+      if (!hasMed) continue
+      const existing = rowStockState[row.key]
+      if (!existing || existing.status === 'idle') {
+        fetchRowAvailableStock(row.key, {
+          medicineId: row.medicineId,
+          name: row.medicineName,
+          strength: row.strength,
+        })
+      }
+    }
+    // Only trigger when entering medicinesStep or loading a draft record
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [medicinesStep, draft.draftId, draft.prescriptionId])
+
+  useEffect(() => {
     let timer
     const handleSync = () => {
       catalogLoadedRef.current = false
       clearTimeout(timer)
-      timer = setTimeout(() => setCatalogRetry(value => value + 1), 250)
+      timer = setTimeout(() => {
+        setCatalogRetry(value => value + 1)
+        const rows = latest.current?.medicines || []
+        for (const row of rows) {
+          if (String(row.medicineName || '').trim() || row.medicineId) {
+            fetchRowAvailableStock(row.key, {
+              medicineId: row.medicineId,
+              name: row.medicineName,
+              strength: row.strength,
+            })
+          }
+        }
+      }, 250)
     }
     window.addEventListener('pms:medicines-updated', handleSync)
     window.addEventListener('pms:stock-updated', handleSync)
     return () => { clearTimeout(timer); window.removeEventListener('pms:medicines-updated', handleSync); window.removeEventListener('pms:stock-updated', handleSync) }
-  }, [])
+  }, [fetchRowAvailableStock])
 
   useEffect(() => {
     const refreshSavedList = () => setReferencesRefreshToken((v) => v + 1)
@@ -659,14 +841,75 @@ export default function PrescriptionWorkspace() {
     openCamera(facing)
   }
 
-  async function saveDraft() {
+  function findStockWarnings(medicines = []) {
+    const warnings = []
+    for (const row of medicines) {
+      const medName = String(row?.medicineName || '').trim()
+      if (!medName) continue
+      const state = rowStockState[row.key]
+      if (state?.status === 'loading' || state?.status === 'error') continue
+      const available = state?.status === 'loaded'
+        ? state.value
+        : resolveRowAvailableStock(row, availableMeds)
+      if (available == null || !Number.isFinite(Number(available))) continue
+      const addRaw = String(row?.quantity ?? '').trim()
+      if (addRaw === '') continue
+      const addNum = Number(addRaw)
+      if (!Number.isInteger(addNum) || addNum <= 0) continue
+      if (addNum > Number(available)) {
+        warnings.push({
+          key: row.key,
+          medicineName: medName,
+          strength: String(row?.strength || '').trim(),
+          availableStock: Number(available),
+          addStock: addNum,
+          updatedStock: Number(available) + addNum,
+        })
+      }
+    }
+    return warnings
+  }
+
+  function closeStockWarning() {
+    stockWarningOpenRef.current = false
+    setStockWarningModal(null)
+  }
+
+  useEffect(() => {
+    if (!stockWarningModal) return undefined
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') closeStockWarning()
+    }
+    window.addEventListener('keydown', handleEsc)
+    return () => window.removeEventListener('keydown', handleEsc)
+  }, [stockWarningModal])
+
+  async function saveDraft({ skipStockWarning = false } = {}) {
     if (inFlight.current) return
+    const current = latest.current
+    try {
+      validatePatientSelection(current.patient, { requirePhone: true })
+      if (medicinesStep) {
+        dispensingDraftPayload(current, { patientOnly: false, availableMeds })
+      }
+    } catch (validationErr) {
+      setError(validationErr.message || 'Please fix validation errors before saving.')
+      return
+    }
+    if (medicinesStep && !skipStockWarning) {
+      const warnings = findStockWarnings(current.medicines)
+      if (warnings.length > 0) {
+        if (!stockWarningOpenRef.current) {
+          stockWarningOpenRef.current = true
+          setStockWarningModal({ items: warnings, action: 'saveDraft' })
+        }
+        return
+      }
+    }
     inFlight.current = true
     setBusy(true)
     setError('')
     try {
-      const current = latest.current
-      validatePatientSelection(current.patient, { requirePhone: true })
       const payload = dispensingDraftPayload(current, { patientOnly: !medicinesStep, availableMeds })
       let draftId = current.draftId
       if (draftId) {
@@ -699,19 +942,39 @@ export default function PrescriptionWorkspace() {
     }
   }
 
-  async function proceed(event) {
-    event.preventDefault()
+  async function proceed(event, { skipStockWarning = false } = {}) {
+    event?.preventDefault?.()
     if (inFlight.current) return
+    let current = latest.current
+    try {
+      if (!current.prescriptionId) {
+        validatePatientSelection(current.patient, { requireDoctorAndPhone: true })
+      }
+      validateMedicineExpiry(current.medicines, availableMeds)
+      if (!current.prescriptionId) {
+        dispensingDraftPayload(current, { availableMeds })
+      }
+    } catch (validationErr) {
+      const msg = validationErr.message || 'Unable to prepare this prescription for payment.'
+      setError(msg)
+      showToast(msg, 'error')
+      return
+    }
+    if (medicinesStep && !current.prescriptionId && !skipStockWarning) {
+      const warnings = findStockWarnings(current.medicines)
+      if (warnings.length > 0) {
+        if (!stockWarningOpenRef.current) {
+          stockWarningOpenRef.current = true
+          setStockWarningModal({ items: warnings, action: 'proceed' })
+        }
+        return
+      }
+    }
     inFlight.current = true
     setBusy(true)
     setError('')
     stopCamera()
     try {
-      let current = latest.current
-      if (!current.prescriptionId) {
-        validatePatientSelection(current.patient, { requireDoctorAndPhone: true })
-      }
-      validateMedicineExpiry(current.medicines, availableMeds)
       const payload = current.prescriptionId ? null : dispensingDraftPayload(current, { availableMeds })
 
       // 1. Save and submit only when no prescription has already been created.
@@ -1098,298 +1361,498 @@ export default function PrescriptionWorkspace() {
             {!locked && <button type="button" disabled={busy} onClick={() => navigate(stepUrl('patient'))}>Change Patient</button>}
           </div>
         ))}
-        {medicinesStep && <section className="rx-card rx-medicines"><header><div><h2><FiFileText />Add Medicines Manually</h2><p>Enter medicines and dose schedules exactly as prescribed by the doctor.</p></div><button type="button" disabled={busy || locked} onClick={() => { change((current) => ({ ...current, medicines: [...current.medicines, newMedicine()] })); setMedicinePage(Math.floor(draft.medicines.length / 3)) }}><FiPlus />Add Medicine</button></header>
-          <fieldset disabled={busy || locked}><div className="rx-table-scroll"><table><thead><tr>{['Medicine Name', 'Strength', 'Morning', 'Afternoon', 'Evening', 'Duration (days)', 'Quantity', 'Unit Price', 'Amount', 'Actions'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{draft.medicines.slice(visiblePage * 3, visiblePage * 3 + 3).map((row, localIndex) => {
+        {medicinesStep && <section className="rx-card rx-medicines"><header><div><h2><FiFileText />Add Medicines Manually</h2><p>Select medicines, review available stock, and enter stock quantities to add.</p></div><button type="button" disabled={busy || locked} onClick={() => { change((current) => ({ ...current, medicines: [...current.medicines, newMedicine()] })); setMedicinePage(Math.floor(draft.medicines.length / 3)) }}><FiPlus />Add Medicine</button></header>
+          <fieldset disabled={busy || locked}><div className="rx-table-scroll"><table className="rx-stock-table"><thead><tr>{['Medicine Name', 'Strength', 'Available Stock', 'Add Stock', 'Unit Price', 'Amount', 'Actions'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{draft.medicines.slice(visiblePage * 3, visiblePage * 3 + 3).map((row, localIndex) => {
             const index = visiblePage * 3 + localIndex
             const isThisRowActive = activeAutocompleteRow === row.key
             const rowMatches = isThisRowActive ? getMatchingMedicines(row.medicineName) : []
             const showDropdown = isThisRowActive && rowMatches.length > 0
+            const hasMedicineName = Boolean(String(row.medicineName || '').trim())
+            const stockState = rowStockState[row.key] || { status: hasMedicineName ? 'idle' : 'idle', value: null, error: '' }
+            const isStockLoading = stockState.status === 'loading'
+            const isStockError = stockState.status === 'error'
+            const isStockLoaded = stockState.status === 'loaded'
+            const availableStock = isStockLoaded
+              ? stockState.value
+              : (hasMedicineName && stockState.status === 'idle' ? resolveRowAvailableStock(row, availableMeds) : null)
+            const addStockRaw = String(row.quantity ?? '').trim()
+            const addStockNum = addStockRaw === '' ? NaN : Number(addStockRaw)
+            const isValidAddStock = Number.isInteger(addStockNum) && addStockNum > 0
+            const addStockError = addStockRaw !== '' && !isValidAddStock ? 'Enter a whole number greater than 0.' : ''
+            const unitPriceRaw = String(row.unitPrice ?? '').trim()
+            const unitPriceNum = unitPriceRaw === '' ? NaN : Number(unitPriceRaw)
+            const unitPriceError = unitPriceRaw !== '' && (!Number.isFinite(unitPriceNum) || unitPriceNum < 0) ? 'Unit price cannot be negative.' : ''
+            const updatedStockPreview = !isStockLoading && !isStockError && availableStock != null && isValidAddStock ? availableStock + addStockNum : null
 
-            return <tr key={row.key}>{['medicineName', 'strength', 'morning', 'afternoon', 'evening', 'days', 'quantity', 'unitPrice'].map((field) => {
-              if (field === 'medicineName') {
-                return (
-                  <td key={field} className="rx-med-name-cell">
-                    <div className="rx-autocomplete-wrapper">
-                      <input
-                        aria-label={`${field} ${index + 1}`}
-                        type="text"
-                        required
-                        maxLength={200}
-                        autoComplete="off"
-                        placeholder="Enter medicine name"
-                        value={row.medicineName}
-                        onFocus={() => {
-                          setActiveAutocompleteRow(row.key)
-                          setActiveStrengthRow(null)
-                          setFocusedOptionIndex(-1)
-                        }}
-                        onClick={() => {
-                          setActiveAutocompleteRow(row.key)
-                          setActiveStrengthRow(null)
-                        }}
-                        onKeyDown={(event) => {
-                          if (!showDropdown || rowMatches.length === 0) {
-                            if (event.key === 'ArrowDown' && availableMeds.length > 0) {
-                              setActiveAutocompleteRow(row.key)
-                            }
-                            return
-                          }
-                          if (event.key === 'ArrowDown') {
-                            event.preventDefault()
-                            setFocusedOptionIndex((prev) => (prev + 1) % rowMatches.length)
-                          } else if (event.key === 'ArrowUp') {
-                            event.preventDefault()
-                            setFocusedOptionIndex((prev) => (prev - 1 + rowMatches.length) % rowMatches.length)
-                          } else if (event.key === 'Enter') {
-                            if (focusedOptionIndex >= 0 && focusedOptionIndex < rowMatches.length) {
-                              event.preventDefault()
-                              selectMedicineOption(row.key, rowMatches[focusedOptionIndex])
-                            }
-                          } else if (event.key === 'Escape') {
-                            event.preventDefault()
-                            setActiveAutocompleteRow(null)
-                            setFocusedOptionIndex(-1)
-                          }
-                        }}
-                        onChange={(event) => {
-                          const val = event.target.value
-                          const defaultGstRate = resolveDefaultGstRate()
-                          setActiveAutocompleteRow(row.key)
-                          setFocusedOptionIndex(-1)
-                          let matchedPrice = null
-                          let matchedStrength = null
-                          let matchedId = null
-                          let catalogGst = null
-                          if (Array.isArray(availableMeds) && availableMeds.length > 0) {
-                            const match = availableMeds.find((m) => String(m.name || m.medicineName || '').trim().toLowerCase() === val.trim().toLowerCase())
-                            if (match) {
-                              matchedId = match.medicineId ?? null
-                              catalogGst = { ...normalizeMedicineGst(match, defaultGstRate), gstUserToggled: false }
-                              matchedPrice = match.sellingPrice || match.unitPrice || match.price || match.costPrice
-                              matchedStrength = match.strength || match.power || match.dosageForm
-                            }
-                          }
-                          change((current) => ({
-                            ...current,
-                            medicines: current.medicines.map((medicine) => {
-                              if (medicine.key !== row.key) return medicine
-                              const fallbackGst = !val.trim()
-                                ? { gstApplicable: false, gstRate: '0', gstUserToggled: false }
-                                : medicine.gstUserToggled
-                                  ? { gstApplicable: medicine.gstApplicable, gstRate: medicine.gstRate, gstUserToggled: true }
-                                  : { gstApplicable: defaultGstRate > 0, gstRate: String(defaultGstRate), gstUserToggled: false }
-                              const nextGst = catalogGst || fallbackGst
-                              let updated = updateMedicine(medicine, field, val)
-                              if (matchedPrice != null && matchedPrice !== '') updated = updateMedicine(updated, 'unitPrice', String(matchedPrice))
-                              if (matchedStrength) updated = updateMedicine(updated, 'strength', String(matchedStrength))
-                              return { ...updated, medicineId: matchedId, ...nextGst }
-                            })
-                          }))
-                        }}
-                      />
-                      {showDropdown && (
-                        <ul className="rx-autocomplete-dropdown" role="listbox" id={`rx-med-list-${row.key}`}>
-                          {rowMatches.map((med, mIdx) => {
-                            const isFocused = mIdx === focusedOptionIndex
-                            return (
-                              <li
-                                key={med.id || med.name || mIdx}
-                                role="option"
-                                aria-selected={isFocused}
-                                className={`rx-autocomplete-item ${isFocused ? 'is-focused' : ''}`}
-                                onMouseDown={(e) => {
-                                  e.preventDefault()
-                                  selectMedicineOption(row.key, med)
-                                }}
-                                onMouseEnter={() => setFocusedOptionIndex(mIdx)}
-                              >
-                                <div className="rx-autocomplete-main">
-                                  <span className="rx-autocomplete-name">
-                                    {highlightMatch(med.name, row.medicineName)}
-                                  </span>
-                                  {med.category ? <span className="rx-autocomplete-category">{med.category}</span> : null}
-                                </div>
-                                <div className="rx-autocomplete-details">
-                                  {med.strength ? <span className="rx-autocomplete-strength">{med.strength}</span> : null}
-                                  {med.unitPrice ? <span className="rx-autocomplete-price">₹{med.unitPrice}</span> : null}
-                                  {!resolveEligibleBatchForMedicine(med).eligible ? (
-                                    <span className="rx-autocomplete-stock is-low" style={{ color: '#dc2626', background: '#fef2f2', borderRadius: '999px', padding: '1px 7px' }}>
-                                      Expired
-                                    </span>
-                                  ) : null}
-                                  {med.stock != null ? (
-                                    <span className={`rx-autocomplete-stock ${med.stock <= 5 ? 'is-low' : ''}`}>
-                                      {med.stock > 0 ? `${med.stock} in stock` : 'Out of stock'}
-                                    </span>
-                                  ) : null}
-                                </div>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      )}
-                    </div>
-                  </td>
-                )
-              }
-
-              if (field === 'strength') {
-                const query = (row.strength || '').trim()
-                const isThisRowActive = activeStrengthRow === row.key
-                const strengthMatches = isThisRowActive ? getMatchingStrengths(query, row.medicineName) : []
-                const showStrengthDropdown = isThisRowActive && strengthMatches.length > 0
-
-                return (
-                  <td key={field} className="rx-strength-cell">
-                    <div className="rx-autocomplete-wrapper">
-                      <input
-                        aria-label={`${field} ${index + 1}`}
-                        type="text"
-                        maxLength={100}
-                        autoComplete="off"
-                        placeholder="As prescribed"
-                        value={row.strength}
-                        onFocus={() => {
-                          setActiveStrengthRow(row.key)
-                          setActiveAutocompleteRow(null)
-                          setFocusedStrengthIndex(-1)
-                        }}
-                        onClick={() => {
-                          setActiveStrengthRow(row.key)
-                          setActiveAutocompleteRow(null)
-                        }}
-                        onKeyDown={(event) => {
-                          if (!showStrengthDropdown || strengthMatches.length === 0) {
-                            if (event.key === 'ArrowDown' && availableStrengths.length > 0) {
-                              setActiveStrengthRow(row.key)
-                            }
-                            return
-                          }
-                          if (event.key === 'ArrowDown') {
-                            event.preventDefault()
-                            setFocusedStrengthIndex((prev) => (prev + 1) % strengthMatches.length)
-                          } else if (event.key === 'ArrowUp') {
-                            event.preventDefault()
-                            setFocusedStrengthIndex((prev) => (prev - 1 + strengthMatches.length) % strengthMatches.length)
-                          } else if (event.key === 'Enter') {
-                            if (focusedStrengthIndex >= 0 && focusedStrengthIndex < strengthMatches.length) {
-                              event.preventDefault()
-                              selectStrengthOption(row.key, strengthMatches[focusedStrengthIndex])
-                            }
-                          } else if (event.key === 'Escape') {
-                            event.preventDefault()
-                            setActiveStrengthRow(null)
-                            setFocusedStrengthIndex(-1)
-                          }
-                        }}
-                        onChange={(event) => {
-                          const val = event.target.value
-                          const defaultGstRate = resolveDefaultGstRate()
-                          setActiveStrengthRow(row.key)
-                          setFocusedStrengthIndex(-1)
-                          change((current) => ({
-                            ...current,
-                            medicines: current.medicines.map((medicine) => {
-                              if (medicine.key !== row.key) return medicine
-                              const preservedGst = medicine.gstUserToggled
-                                ? { gstApplicable: medicine.gstApplicable, gstRate: medicine.gstRate, gstUserToggled: true }
-                                : medicine.medicineName?.trim()
-                                  ? normalizeMedicineGst(medicine, defaultGstRate)
-                                  : { gstApplicable: false, gstRate: '0', gstUserToggled: false }
-                              let updated = updateMedicine(medicine, field, val)
-                              let matchFound = false
-                              if (medicine.medicineName && Array.isArray(availableMeds)) {
-                                const match = availableMeds.find((m) =>
-                                  String(m.name || m.medicineName || '').trim().toLowerCase() === medicine.medicineName.trim().toLowerCase() &&
-                                  String(m.strength || m.power || '').trim().toLowerCase() === val.trim().toLowerCase()
-                                )
-                                if (match) {
-                                  matchFound = true
-                                  updated.medicineId = match.medicineId ?? null
-                                  Object.assign(updated, normalizeMedicineGst(match, defaultGstRate), { gstUserToggled: false })
-                                  const price = match.sellingPrice || match.unitPrice || match.price || match.costPrice
-                                  if (price != null && price !== '') {
-                                    updated = updateMedicine(updated, 'unitPrice', String(price))
-                                  }
-                                }
-                              }
-                              if (!matchFound) {
-                                Object.assign(updated, preservedGst)
-                              }
-                              return updated
-                            })
-                          }))
-                        }}
-                      />
-                      {showStrengthDropdown && (
-                        <ul className="rx-autocomplete-dropdown rx-strength-dropdown" role="listbox" id={`rx-strength-list-${row.key}`}>
-                          {strengthMatches.map((item, sIdx) => {
-                            const isFocused = sIdx === focusedStrengthIndex
-                            return (
-                              <li
-                                key={`${item.strength}-${sIdx}`}
-                                role="option"
-                                aria-selected={isFocused}
-                                className={`rx-autocomplete-item ${isFocused ? 'is-focused' : ''}`}
-                                onMouseDown={(e) => {
-                                  e.preventDefault()
-                                  selectStrengthOption(row.key, item)
-                                }}
-                                onMouseEnter={() => setFocusedStrengthIndex(sIdx)}
-                              >
-                                <div className="rx-autocomplete-main">
-                                  <span className="rx-autocomplete-name">
-                                    {highlightMatch(item.strength, row.strength)}
-                                  </span>
-                                  {item.isSpecific ? (
-                                    <span className="rx-autocomplete-category" style={{ color: '#168250', fontWeight: 600 }}>
-                                      {row.medicineName ? `Prescribed for ${row.medicineName}` : 'Uploaded'}
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <div className="rx-autocomplete-details">
-                                  {item.unitPrice ? <span className="rx-autocomplete-price">₹{item.unitPrice}</span> : null}
-                                  <span className="rx-autocomplete-strength">{item.strength}</span>
-                                </div>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      )}
-                    </div>
-                  </td>
-                )
-              }
-
-              return (
-                <td key={field}>
+            return <tr key={row.key}>
+              <td className="rx-med-name-cell">
+                <div className="rx-autocomplete-wrapper">
                   <input
-                    aria-label={`${field} ${index + 1}`}
-                    type="number"
-                    required={['days', 'quantity', 'unitPrice'].includes(field)}
-                    min={field === 'days' || field === 'quantity' ? 1 : 0}
-                    step={field === 'days' || field === 'quantity' ? 1 : .01}
-                    placeholder="0"
-                    value={row[field]}
+                    aria-label={`medicineName ${index + 1}`}
+                    type="text"
+                    required
+                    maxLength={200}
+                    autoComplete="off"
+                    placeholder="Enter medicine name"
+                    value={row.medicineName}
+                    onFocus={() => {
+                      setActiveAutocompleteRow(row.key)
+                      setActiveStrengthRow(null)
+                      setFocusedOptionIndex(-1)
+                    }}
+                    onClick={() => {
+                      setActiveAutocompleteRow(row.key)
+                      setActiveStrengthRow(null)
+                    }}
+                    onKeyDown={(event) => {
+                      if (!showDropdown || rowMatches.length === 0) {
+                        if (event.key === 'ArrowDown' && availableMeds.length > 0) {
+                          setActiveAutocompleteRow(row.key)
+                        }
+                        return
+                      }
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault()
+                        setFocusedOptionIndex((prev) => (prev + 1) % rowMatches.length)
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault()
+                        setFocusedOptionIndex((prev) => (prev - 1 + rowMatches.length) % rowMatches.length)
+                      } else if (event.key === 'Enter') {
+                        if (focusedOptionIndex >= 0 && focusedOptionIndex < rowMatches.length) {
+                          event.preventDefault()
+                          selectMedicineOption(row.key, rowMatches[focusedOptionIndex])
+                        }
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        setActiveAutocompleteRow(null)
+                        setFocusedOptionIndex(-1)
+                      }
+                    }}
                     onChange={(event) => {
                       const val = event.target.value
+                      const defaultGstRate = resolveDefaultGstRate()
+                      setActiveAutocompleteRow(row.key)
+                      setFocusedOptionIndex(-1)
+                      let matchedPrice = null
+                      let matchedStrength = null
+                      let matchedId = null
+                      let matchedStock = null
+                      let catalogGst = null
+                      if (val.trim() && Array.isArray(availableMeds) && availableMeds.length > 0) {
+                        const match = availableMeds.find((m) => String(m.name || m.medicineName || '').trim().toLowerCase() === val.trim().toLowerCase())
+                        if (match) {
+                          matchedId = match.medicineId ?? null
+                          const rawStock = match.availableStock ?? match.stock
+                          matchedStock = rawStock != null && Number.isFinite(Number(rawStock)) ? Math.max(0, Number(rawStock)) : 0
+                          catalogGst = { ...normalizeMedicineGst(match, defaultGstRate), gstUserToggled: false }
+                          matchedPrice = match.sellingPrice || match.unitPrice || match.price || match.costPrice
+                          matchedStrength = match.strength || match.power || match.dosageForm
+                        } else {
+                          matchedStock = 0
+                        }
+                      }
                       change((current) => ({
                         ...current,
                         medicines: current.medicines.map((medicine) => {
                           if (medicine.key !== row.key) return medicine
-                          return updateMedicine(medicine, field, val)
+                          const fallbackGst = !val.trim()
+                            ? { gstApplicable: false, gstRate: '0', gstUserToggled: false }
+                            : medicine.gstUserToggled
+                              ? { gstApplicable: medicine.gstApplicable, gstRate: medicine.gstRate, gstUserToggled: true }
+                              : { gstApplicable: defaultGstRate > 0, gstRate: String(defaultGstRate), gstUserToggled: false }
+                          const nextGst = catalogGst || fallbackGst
+                          let updated = updateMedicine(medicine, 'medicineName', val)
+                          if (matchedPrice != null && matchedPrice !== '') updated = updateMedicine(updated, 'unitPrice', String(matchedPrice))
+                          if (matchedStrength) updated = updateMedicine(updated, 'strength', String(matchedStrength))
+                          return { ...updated, medicineId: matchedId, availableStock: null, ...nextGst }
+                        })
+                      }))
+                      if (!val.trim()) {
+                        stockRequestRef.current[row.key] = (stockRequestRef.current[row.key] || 0) + 1
+                        setRowStockState((prev) => ({ ...prev, [row.key]: { status: 'idle', value: null, error: '' } }))
+                      } else if (matchedId || matchedStock != null) {
+                        fetchRowAvailableStock(row.key, {
+                          medicineId: matchedId,
+                          name: val.trim(),
+                          strength: matchedStrength || '',
+                        })
+                      } else {
+                        stockRequestRef.current[row.key] = (stockRequestRef.current[row.key] || 0) + 1
+                        setRowStockState((prev) => ({ ...prev, [row.key]: { status: 'idle', value: null, error: '' } }))
+                      }
+                    }}
+                  />
+                  {showDropdown && (
+                    <ul className="rx-autocomplete-dropdown" role="listbox" id={`rx-med-list-${row.key}`}>
+                      {rowMatches.map((med, mIdx) => {
+                        const isFocused = mIdx === focusedOptionIndex
+                        return (
+                          <li
+                            key={med.id || med.name || mIdx}
+                            role="option"
+                            aria-selected={isFocused}
+                            className={`rx-autocomplete-item ${isFocused ? 'is-focused' : ''}`}
+                            onMouseDown={(e) => {
+                              e.preventDefault()
+                              selectMedicineOption(row.key, med)
+                            }}
+                            onMouseEnter={() => setFocusedOptionIndex(mIdx)}
+                          >
+                            <div className="rx-autocomplete-main">
+                              <span className="rx-autocomplete-name">
+                                {highlightMatch(med.name, row.medicineName)}
+                              </span>
+                              {med.category ? <span className="rx-autocomplete-category">{med.category}</span> : null}
+                            </div>
+                            <div className="rx-autocomplete-details">
+                              {med.strength ? <span className="rx-autocomplete-strength">{med.strength}</span> : null}
+                              {med.unitPrice ? <span className="rx-autocomplete-price">₹{med.unitPrice}</span> : null}
+                              {!resolveEligibleBatchForMedicine(med).eligible ? (
+                                <span className="rx-autocomplete-stock is-low" style={{ color: '#dc2626', background: '#fef2f2', borderRadius: '999px', padding: '1px 7px' }}>
+                                  Expired
+                                </span>
+                              ) : null}
+                              {med.stock != null ? (
+                                <span className={`rx-autocomplete-stock ${med.stock <= 5 ? 'is-low' : ''}`}>
+                                  {med.stock > 0 ? `${med.stock} in stock` : 'Out of stock'}
+                                </span>
+                              ) : null}
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </td>
+              <td className="rx-strength-cell">
+                <div className="rx-autocomplete-wrapper">
+                  <input
+                    aria-label={`strength ${index + 1}`}
+                    type="text"
+                    maxLength={100}
+                    autoComplete="off"
+                    placeholder="Strength"
+                    value={row.strength}
+                    onFocus={() => {
+                      setActiveStrengthRow(row.key)
+                      setActiveAutocompleteRow(null)
+                      setFocusedStrengthIndex(-1)
+                    }}
+                    onClick={() => {
+                      setActiveStrengthRow(row.key)
+                      setActiveAutocompleteRow(null)
+                    }}
+                    onKeyDown={(event) => {
+                      const query = (row.strength || '').trim()
+                      const strengthMatches = activeStrengthRow === row.key ? getMatchingStrengths(query, row.medicineName) : []
+                      const showStrengthDropdown = activeStrengthRow === row.key && strengthMatches.length > 0
+                      if (!showStrengthDropdown || strengthMatches.length === 0) {
+                        if (event.key === 'ArrowDown' && availableStrengths.length > 0) {
+                          setActiveStrengthRow(row.key)
+                        }
+                        return
+                      }
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault()
+                        setFocusedStrengthIndex((prev) => (prev + 1) % strengthMatches.length)
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault()
+                        setFocusedStrengthIndex((prev) => (prev - 1 + strengthMatches.length) % strengthMatches.length)
+                      } else if (event.key === 'Enter') {
+                        if (focusedStrengthIndex >= 0 && focusedStrengthIndex < strengthMatches.length) {
+                          event.preventDefault()
+                          selectStrengthOption(row.key, strengthMatches[focusedStrengthIndex])
+                        }
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        setActiveStrengthRow(null)
+                        setFocusedStrengthIndex(-1)
+                      }
+                    }}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      const defaultGstRate = resolveDefaultGstRate()
+                      setActiveStrengthRow(row.key)
+                      setFocusedStrengthIndex(-1)
+                      change((current) => ({
+                        ...current,
+                        medicines: current.medicines.map((medicine) => {
+                          if (medicine.key !== row.key) return medicine
+                          const preservedGst = medicine.gstUserToggled
+                            ? { gstApplicable: medicine.gstApplicable, gstRate: medicine.gstRate, gstUserToggled: true }
+                            : medicine.medicineName?.trim()
+                              ? normalizeMedicineGst(medicine, defaultGstRate)
+                              : { gstApplicable: false, gstRate: '0', gstUserToggled: false }
+                          let updated = updateMedicine(medicine, 'strength', val)
+                          let matchFound = false
+                          if (medicine.medicineName && Array.isArray(availableMeds)) {
+                            const match = availableMeds.find((m) =>
+                              String(m.name || m.medicineName || '').trim().toLowerCase() === medicine.medicineName.trim().toLowerCase() &&
+                              String(m.strength || m.power || '').trim().toLowerCase() === val.trim().toLowerCase()
+                            )
+                            if (match) {
+                              matchFound = true
+                              updated.medicineId = match.medicineId ?? null
+                              const rawStock = match.availableStock ?? match.stock
+                              updated.availableStock = rawStock != null && Number.isFinite(Number(rawStock)) ? Math.max(0, Number(rawStock)) : 0
+                              Object.assign(updated, normalizeMedicineGst(match, defaultGstRate), { gstUserToggled: false })
+                              const price = match.sellingPrice || match.unitPrice || match.price || match.costPrice
+                              if (price != null && price !== '') {
+                                updated = updateMedicine(updated, 'unitPrice', String(price))
+                              }
+                            }
+                          }
+                          if (!matchFound) {
+                            updated.availableStock = medicine.medicineName?.trim() ? 0 : null
+                            Object.assign(updated, preservedGst)
+                          }
+                          return updated
                         })
                       }))
                     }}
                   />
-                </td>
-              )
-            })}<td className="rx-line-amount"><div className="rx-amount-controls"><label className="rx-gst-toggle"><input type="checkbox" checked={Boolean(row.gstApplicable)} onChange={(e) => { const checked = e.target.checked; const defaultGstRate = resolveDefaultGstRate(); change((current) => ({ ...current, medicines: current.medicines.map((m) => { if (m.key !== row.key) return m; const rateNum = Number(m.gstRate || 0); return { ...m, gstApplicable: checked, gstUserToggled: true, ...(checked && (!Number.isFinite(rateNum) || rateNum <= 0) ? { gstRate: String(defaultGstRate) } : {}) } }) })) }} /><span>GST</span></label><input className="rx-gst-rate-input" aria-label={`GST rate row ${index + 1}`} type="number" min="0" max="100" step="0.01" disabled={!row.gstApplicable} value={row.gstRate ?? '0'} onChange={(e) => change((current) => ({ ...current, medicines: current.medicines.map((m) => m.key === row.key ? { ...m, gstRate: e.target.value, gstUserToggled: true } : m) }))} /></div><div className="rx-amount-summary"><span className="rx-line-total">{currency(totals.baseLines[index])}</span></div></td><td><button type="button" aria-label={`Remove medicine ${index + 1}`} disabled={draft.medicines.length === 1} onClick={() => change((current) => ({ ...current, medicines: current.medicines.filter((medicine) => medicine.key !== row.key) }))}><FiTrash2 /></button></td></tr>
+                  {(() => {
+                    const query = (row.strength || '').trim()
+                    const strengthMatches = activeStrengthRow === row.key ? getMatchingStrengths(query, row.medicineName) : []
+                    if (!(activeStrengthRow === row.key && strengthMatches.length > 0)) return null
+                    return (
+                      <ul className="rx-autocomplete-dropdown rx-strength-dropdown" role="listbox" id={`rx-strength-list-${row.key}`}>
+                        {strengthMatches.map((item, sIdx) => {
+                          const isFocused = sIdx === focusedStrengthIndex
+                          return (
+                            <li
+                              key={`${item.strength}-${sIdx}`}
+                              role="option"
+                              aria-selected={isFocused}
+                              className={`rx-autocomplete-item ${isFocused ? 'is-focused' : ''}`}
+                              onMouseDown={(e) => {
+                                e.preventDefault()
+                                selectStrengthOption(row.key, item)
+                              }}
+                              onMouseEnter={() => setFocusedStrengthIndex(sIdx)}
+                            >
+                              <div className="rx-autocomplete-main">
+                                <span className="rx-autocomplete-name">
+                                  {highlightMatch(item.strength, row.strength)}
+                                </span>
+                                {item.isSpecific ? (
+                                  <span className="rx-autocomplete-category" style={{ color: '#168250', fontWeight: 600 }}>
+                                    {row.medicineName ? `Available for ${row.medicineName}` : 'Uploaded'}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="rx-autocomplete-details">
+                                {item.unitPrice ? <span className="rx-autocomplete-price">₹{item.unitPrice}</span> : null}
+                                <span className="rx-autocomplete-strength">{item.strength}</span>
+                              </div>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )
+                  })()}
+                </div>
+              </td>
+              <td className="rx-stock-cell" aria-readonly="true">
+                {!hasMedicineName ? (
+                  <span aria-label={`Available stock ${index + 1}`} className="rx-stock-badge is-empty" title="Select a medicine to fetch available stock">
+                    —
+                  </span>
+                ) : isStockLoading ? (
+                  <span aria-label={`Available stock ${index + 1}`} className="rx-stock-loading" role="status">
+                    <FiRefreshCw className="rx-spin" aria-hidden="true" />
+                    Loading...
+                  </span>
+                ) : isStockError ? (
+                  <span aria-label={`Available stock ${index + 1}`} className="rx-stock-error" role="alert" title={stockState.error}>
+                    <span>Stock error</span>
+                    <button
+                      type="button"
+                      className="rx-stock-retry"
+                      onClick={() => fetchRowAvailableStock(row.key, { medicineId: row.medicineId, name: row.medicineName, strength: row.strength })}
+                    >
+                      Retry
+                    </button>
+                  </span>
+                ) : (
+                  <span
+                    aria-label={`Available stock ${index + 1}`}
+                    className={`rx-stock-badge ${availableStock <= 0 ? 'is-zero' : availableStock <= 5 ? 'is-low' : 'is-ok'}`}
+                    title={availableStock <= 0 ? 'No existing stock in pharmacy inventory' : `${availableStock} units available in pharmacy inventory`}
+                  >
+                    {availableStock ?? 0}
+                  </span>
+                )}
+              </td>
+              <td className="rx-add-stock-cell">
+                <input
+                  aria-label={`Add stock ${index + 1}`}
+                  type="number"
+                  required
+                  min={1}
+                  step={1}
+                  placeholder="0"
+                  value={row.quantity}
+                  onKeyDown={(e) => { if (e.key === '-' || e.key === 'e' || e.key === 'E') e.preventDefault() }}
+                  onChange={(event) => {
+                    const val = event.target.value
+                    if (val !== '' && Number(val) < 0) return
+                    change((current) => ({
+                      ...current,
+                      medicines: current.medicines.map((medicine) => {
+                        if (medicine.key !== row.key) return medicine
+                        return updateMedicine(medicine, 'quantity', val)
+                      })
+                    }))
+                  }}
+                />
+                {addStockError ? (
+                  <small className="rx-cell-error" role="alert">{addStockError}</small>
+                ) : updatedStockPreview != null ? (
+                  <small className="rx-stock-preview" aria-label={`Updated stock preview ${index + 1}`}>
+                    New stock: <strong>{updatedStockPreview}</strong>
+                  </small>
+                ) : null}
+              </td>
+              <td className="rx-unit-price-cell">
+                <input
+                  aria-label={`unitPrice ${index + 1}`}
+                  type="number"
+                  required
+                  min={0}
+                  step={0.01}
+                  placeholder="0.00"
+                  value={row.unitPrice}
+                  onKeyDown={(e) => { if (e.key === '-' || e.key === 'e' || e.key === 'E') e.preventDefault() }}
+                  onChange={(event) => {
+                    const val = event.target.value
+                    if (val !== '' && Number(val) < 0) return
+                    change((current) => ({
+                      ...current,
+                      medicines: current.medicines.map((medicine) => {
+                        if (medicine.key !== row.key) return medicine
+                        return updateMedicine(medicine, 'unitPrice', val)
+                      })
+                    }))
+                  }}
+                />
+                {unitPriceError ? <small className="rx-cell-error" role="alert">{unitPriceError}</small> : null}
+              </td>
+              <td className="rx-line-amount">
+                <div className="rx-amount-controls">
+                  <label className="rx-gst-toggle">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(row.gstApplicable)}
+                      onChange={(e) => {
+                        const checked = e.target.checked
+                        const defaultGstRate = resolveDefaultGstRate()
+                        change((current) => ({
+                          ...current,
+                          medicines: current.medicines.map((m) => {
+                            if (m.key !== row.key) return m
+                            const rateNum = Number(m.gstRate || 0)
+                            return { ...m, gstApplicable: checked, gstUserToggled: true, ...(checked && (!Number.isFinite(rateNum) || rateNum <= 0) ? { gstRate: String(defaultGstRate) } : {}) }
+                          })
+                        }))
+                      }}
+                    />
+                    <span>GST</span>
+                  </label>
+                  <input
+                    className="rx-gst-rate-input"
+                    aria-label={`GST rate row ${index + 1}`}
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    disabled={!row.gstApplicable}
+                    value={row.gstRate ?? '0'}
+                    onChange={(e) => change((current) => ({ ...current, medicines: current.medicines.map((m) => m.key === row.key ? { ...m, gstRate: e.target.value, gstUserToggled: true } : m) }))}
+                  />
+                </div>
+                <div className="rx-amount-summary">
+                  <span className="rx-line-total">{currency(totals.baseLines[index])}</span>
+                </div>
+              </td>
+              <td>
+                <button
+                  type="button"
+                  aria-label={`Remove medicine ${index + 1}`}
+                  disabled={draft.medicines.length === 1}
+                  onClick={() => {
+                    stockRequestRef.current[row.key] = (stockRequestRef.current[row.key] || 0) + 1
+                    setRowStockState((prev) => {
+                      const next = { ...prev }
+                      delete next[row.key]
+                      return next
+                    })
+                    change((current) => ({ ...current, medicines: current.medicines.filter((medicine) => medicine.key !== row.key) }))
+                  }}
+                >
+                  <FiTrash2 />
+                </button>
+              </td>
+            </tr>
           })}</tbody></table></div></fieldset>
-          {medicinePagination()}<p className="rx-dose-note">Morning, afternoon and evening values are units per dose. Quantity is calculated from doses × days and can be adjusted.</p><div className="rx-totals"><span>Medicines: {draft.medicines.length}</span><span>Total quantity: {totals.quantity}</span><span>Medicine Subtotal: {currency(totals.subtotal)}</span><span>Discount: {currency(totals.discount)}</span><span>Taxable Amount: {currency(totals.taxableAmount)}</span><span>GST (Consolidated): {currency(totals.gst)}</span><strong>Grand Total: {currency(totals.amount)}</strong></div>
+          {medicinePagination()}<p className="rx-dose-note">Updated stock preview shows Available Stock + Add Stock. Amount is calculated automatically as Add Stock × Unit Price.</p><div className="rx-totals"><span>Medicines: {draft.medicines.length}</span><span>Total stock added: {totals.quantity}</span><span>Medicine Subtotal: {currency(totals.subtotal)}</span><span>Discount: {currency(totals.discount)}</span><span>Taxable Amount: {currency(totals.taxableAmount)}</span><span>GST (Consolidated): {currency(totals.gst)}</span><strong>Grand Total: {currency(totals.amount)}</strong></div>
         </section>}
-        <footer className="rx-footer"><p><FiCreditCard />{medicinesStep ? 'Next: payment method and billing' : 'Next: add medicines and dose schedules'}</p><div>{medicinesStep ? <button type="button" disabled={busy} onClick={() => navigate(stepUrl('patient'))}>Back</button> : null}<button type="button" disabled={busy || photoLoading} onClick={saveDraft}>Save Draft</button><button className="rx-primary" type="submit" disabled={busy || cameraActive || photoLoading}>{busy ? 'Please wait...' : medicinesStep ? 'Proceed to Payment' : 'Next: Add Medicines'}<FiArrowRight /></button></div></footer>
+        <footer className="rx-footer"><p><FiCreditCard />{medicinesStep ? 'Next: payment method and billing' : 'Next: add medicines and stock quantities'}</p><div>{medicinesStep ? <button type="button" disabled={busy} onClick={() => navigate(stepUrl('patient'))}>Back</button> : null}<button type="button" disabled={busy || photoLoading} onClick={() => saveDraft()}>Save Draft</button><button className="rx-primary" type="submit" disabled={busy || cameraActive || photoLoading}>{busy ? 'Please wait...' : medicinesStep ? 'Proceed to Payment' : 'Next: Add Medicines'}<FiArrowRight /></button></div></footer>
       </form>}
+      {stockWarningModal ? (
+        <div className="rx-ref-modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) closeStockWarning() }}>
+          <div className="rx-ref-modal rx-stock-warning-modal" role="alertdialog" aria-modal="true" aria-labelledby="rx-stock-warning-title" aria-describedby="rx-stock-warning-desc">
+            <div className="rx-stock-warning-header">
+              <span className="rx-stock-warning-icon" aria-hidden="true">⚠</span>
+              <div>
+                <h3 id="rx-stock-warning-title">Stock Quantity Warning</h3>
+                <p id="rx-stock-warning-desc">The quantity you are adding is greater than the currently available stock. Do you want to continue?</p>
+              </div>
+            </div>
+            <div className="rx-stock-warning-list">
+              {stockWarningModal.items.map((item) => (
+                <div className="rx-stock-warning-item" key={item.key}>
+                  <strong className="rx-stock-warning-med">
+                    {item.medicineName}{item.strength ? ` (${item.strength})` : ''}
+                  </strong>
+                  <dl className="rx-stock-warning-metrics">
+                    <div>
+                      <dt>Currently Available Stock</dt>
+                      <dd>{item.availableStock}</dd>
+                    </div>
+                    <div>
+                      <dt>Additional Stock Entered</dt>
+                      <dd>{item.addStock}</dd>
+                    </div>
+                    <div>
+                      <dt>Updated Stock Preview</dt>
+                      <dd className="is-updated">{item.updatedStock}</dd>
+                    </div>
+                  </dl>
+                </div>
+              ))}
+            </div>
+            <div className="rx-stock-warning-actions">
+              <button type="button" className="pms-btn pms-btn-secondary" onClick={closeStockWarning}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="pms-btn pms-btn-primary"
+                onClick={() => {
+                  const action = stockWarningModal.action
+                  closeStockWarning()
+                  if (action === 'saveDraft') saveDraft({ skipStockWarning: true })
+                  else proceed(null, { skipStockWarning: true })
+                }}
+              >
+                Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   </PharmacistLayout>
 }

@@ -35,8 +35,8 @@ public abstract class PharmacyRecipientNotificationsBase : ControllerBase
         var branchId = account.BranchId;
 
         return Db.PharmacyNotifications.Where(n =>
-            // Admin-created broadcasts can only reach pharmacists.
-            (n.RecipientRole == null || (isPharmacist && n.RecipientRole == "Pharmacist")) &&
+            // Role-targeted notifications only reach matching roles.
+            (n.RecipientRole == null || n.RecipientRole == account.Role) &&
             // Null PharmacyId is a legacy or intentional Super Admin global broadcast.
             (!n.PharmacyId.HasValue || n.PharmacyId == pharmacyId) &&
             ((n.RecipientType == "All") ||
@@ -62,6 +62,14 @@ public abstract class PharmacyRecipientNotificationsBase : ControllerBase
                    Title = n.Title,
                    Message = n.Message,
                    RecipientType = n.RecipientType,
+                   Category = n.Category,
+                   NotificationType = n.NotificationType,
+                   Severity = n.Severity,
+                   ReferenceType = n.ReferenceType,
+                   ReferenceId = n.ReferenceId,
+                   MetadataJson = n.MetadataJson,
+                   PharmacyId = n.PharmacyId,
+                   BranchId = n.BranchId,
                    IsSent = n.IsSent,
                    IsRead = state == null ? n.IsRead : state.IsRead,
                    CreatedAt = n.CreatedAt,
@@ -75,13 +83,21 @@ public abstract class PharmacyRecipientNotificationsBase : ControllerBase
         public string Title { get; set; } = string.Empty;
         public string Message { get; set; } = string.Empty;
         public string RecipientType { get; set; } = string.Empty;
+        public string? Category { get; set; }
+        public string? NotificationType { get; set; }
+        public string? Severity { get; set; }
+        public string? ReferenceType { get; set; }
+        public int? ReferenceId { get; set; }
+        public string? MetadataJson { get; set; }
+        public int? PharmacyId { get; set; }
+        public int? BranchId { get; set; }
         public bool IsSent { get; set; }
         public bool IsRead { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime? ReadAt { get; set; }
     }
 
-    protected async Task<IActionResult> ListAsync(string status, int page, int pageSize)
+    protected async Task<IActionResult> ListAsync(string status, int page, int pageSize, string? category = null)
     {
         var (account, error) = await GetAccountAsync();
         if (error != null) return error;
@@ -94,6 +110,13 @@ public abstract class PharmacyRecipientNotificationsBase : ControllerBase
         page = Math.Max(page, 1);
         pageSize = Math.Clamp(pageSize, 1, 100);
         var query = RecipientQuery(account);
+        if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+        {
+            var normalizedCategory = category.Trim().ToLowerInvariant();
+            query = query.Where(n =>
+                (n.Category != null && n.Category.ToLower() == normalizedCategory) ||
+                (n.NotificationType != null && n.NotificationType.ToLower() == normalizedCategory));
+        }
         query = status switch
         {
             "read" => query.Where(n => n.IsRead),
@@ -107,6 +130,20 @@ public abstract class PharmacyRecipientNotificationsBase : ControllerBase
             .ToListAsync();
         return Ok(new { success = true, total, page, pageSize,
             totalPages = (int)Math.Ceiling(total / (double)pageSize), notifications });
+    }
+
+    protected async Task<IActionResult> GetByIdAsync(int id)
+    {
+        var (account, error) = await GetAccountAsync();
+        if (error != null) return error;
+        if (account!.Role == "Pharmacist" && !account.BranchId.HasValue)
+            return StatusCode(403, new { success = false, message = "Branch assignment required." });
+
+        var notification = await RecipientQuery(account).FirstOrDefaultAsync(n => n.Id == id);
+        if (notification == null)
+            return NotFound(new { success = false, message = "Notification not found." });
+
+        return Ok(new { success = true, notification });
     }
 
     protected async Task<IActionResult> ReadAsync(int id)
@@ -198,10 +235,10 @@ public sealed class PharmacyAdminRecipientNotificationsController : PharmacyReci
 
     [HttpGet]
     public async Task<IActionResult> Get([FromQuery] string status = "all", [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20)
+        [FromQuery] int pageSize = 20, [FromQuery] string? category = null)
     {
         if (!string.Equals(status?.Trim(), "sent", StringComparison.OrdinalIgnoreCase))
-            return await ListAsync(status, page, pageSize);
+            return await ListAsync(status, page, pageSize, category);
         var (account, error) = await GetAccountAsync();
         if (error != null) return error;
         page = Math.Max(1, page);
@@ -209,14 +246,25 @@ public sealed class PharmacyAdminRecipientNotificationsController : PharmacyReci
         // Only notifications created by this Admin for this pharmacy.
         var query = Db.PharmacyNotifications.AsNoTracking()
             .Where(n => n.CreatedByUserId == account!.Id && n.PharmacyId == account.PharmacyId && n.IsSent);
+        if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+        {
+            var normalizedCategory = category.Trim().ToLowerInvariant();
+            query = query.Where(n =>
+                (n.Category != null && n.Category.ToLower() == normalizedCategory) ||
+                (n.NotificationType != null && n.NotificationType.ToLower() == normalizedCategory));
+        }
         var total = await query.CountAsync();
         var notifications = await query.OrderByDescending(n => n.CreatedAt)
             .ThenByDescending(n => n.Id).Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(n => new { n.Id, n.Title, n.Message, n.RecipientType, n.PharmacyId,
+            .Select(n => new { n.Id, n.Title, n.Message, n.RecipientType, n.Category, n.NotificationType,
+                n.Severity, n.ReferenceType, n.ReferenceId, n.MetadataJson, n.PharmacyId,
                 n.BranchId, n.UserId, n.IsSent, n.IsRead, n.CreatedAt, n.ReadAt }).ToListAsync();
         return Ok(new { success = true, total, page, pageSize,
             totalPages = (int)Math.Ceiling(total / (double)pageSize), notifications });
     }
+
+    [HttpGet("{id:int}")]
+    public Task<IActionResult> GetById(int id) => GetByIdAsync(id);
 
     [HttpPost]
     public async Task<IActionResult> Send([FromBody] SendPharmacyNotificationDto dto)
@@ -246,7 +294,10 @@ public sealed class PharmacistRecipientNotificationsController : PharmacyRecipie
 
     [HttpGet]
     public Task<IActionResult> Get([FromQuery] string status = "all", [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20) => ListAsync(status, page, pageSize);
+        [FromQuery] int pageSize = 20, [FromQuery] string? category = null) => ListAsync(status, page, pageSize, category);
+
+    [HttpGet("{id:int}")]
+    public Task<IActionResult> GetById(int id) => GetByIdAsync(id);
 
     [HttpPatch("{id:int}/read")]
     public Task<IActionResult> Read(int id) => ReadAsync(id);
@@ -258,6 +309,16 @@ public sealed class PharmacistRecipientNotificationsController : PharmacyRecipie
 public sealed class PharmacySharedRecipientNotificationsController : PharmacyRecipientNotificationsBase
 {
     public PharmacySharedRecipientNotificationsController(AppDbContext db) : base(db) { }
+
+    [HttpGet]
+    public Task<IActionResult> Get([FromQuery] string status = "all", [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20, [FromQuery] string? category = null) => ListAsync(status, page, pageSize, category);
+
+    [HttpGet("{id:int}")]
+    public Task<IActionResult> GetById(int id) => GetByIdAsync(id);
+
+    [HttpPatch("{id:int}/read")]
+    public Task<IActionResult> Read(int id) => ReadAsync(id);
 
     [HttpGet("unread-count")]
     public Task<IActionResult> UnreadCount() => UnreadCountAsync();

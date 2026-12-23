@@ -13,7 +13,7 @@ import { hasPermission, readAdminPermissions } from '../config/permissions'
 import { useToast } from './ToastProvider'
 import { useLanguage } from '../i18n/language'
 import { NOTIFICATION_AUDIENCES, notificationBody, notificationError, notificationList, notificationPayload, normalizeNotification, recipientRole, subscriptionPaymentDetails, subscriptionMoney } from './notificationModel'
-import { fetchAdminOperationalAlerts, fetchPharmacistExpiryAlerts, inferBackendNotificationMeta } from './adminNotificationAlerts'
+import { fetchAdminOperationalAlerts, fetchPharmacistOperationalAlerts, inferBackendNotificationMeta } from './adminNotificationAlerts'
 import {
   getLocalInquiries,
   getLocalInquiryNotifications,
@@ -109,18 +109,24 @@ export default function NotificationCenter({ role }) {
   const modalTitle = useId()
   const dialog = useRef(null)
   const [tabState, setTabState] = useState(() => {
-    if (role === 'pharmacyAdmin' && typeof window !== 'undefined') {
+    if ((role === 'pharmacyAdmin' || role === 'pharmacist') && typeof window !== 'undefined') {
       const requested = new URLSearchParams(window.location?.search || '').get('tab')
-      if (['all', 'unread', 'read', 'stock', 'expiry', 'purchase-orders', 'stock-transfers', 'sent'].includes(requested)) {
+      const allowed = role === 'pharmacyAdmin'
+        ? ['all', 'unread', 'read', 'stock', 'expiry', 'purchase-orders', 'stock-transfers', 'sent']
+        : ['all', 'unread', 'read', 'stock', 'expiry']
+      if (allowed.includes(requested)) {
         return { search: window.location?.search || '', tab: requested }
       }
     }
     return { search: '', tab: 'all' }
   })
-  const queryTab = role === 'pharmacyAdmin'
+  const queryTab = (role === 'pharmacyAdmin' || role === 'pharmacist')
     ? new URLSearchParams(location.search || '').get('tab')
     : null
-  const validQueryTab = queryTab && ['all', 'unread', 'read', 'stock', 'expiry', 'purchase-orders', 'stock-transfers', 'sent'].includes(queryTab)
+  const allowedQueryTabs = role === 'pharmacyAdmin'
+    ? ['all', 'unread', 'read', 'stock', 'expiry', 'purchase-orders', 'stock-transfers', 'sent']
+    : ['all', 'unread', 'read', 'stock', 'expiry']
+  const validQueryTab = queryTab && allowedQueryTabs.includes(queryTab)
     ? queryTab
     : null
   const tab = (validQueryTab && tabState.search === (location.search || ''))
@@ -178,8 +184,8 @@ export default function NotificationCenter({ role }) {
     if (!api) return
     const controller = new AbortController()
     let current = true
-    const isOperationalOnlyTab = (role === 'pharmacyAdmin' && ['stock', 'expiry', 'purchase-orders', 'stock-transfers'].includes(tab)) || (role === 'pharmacist' && tab === 'expiry')
-    const shouldFetchOperational = (role === 'pharmacyAdmin' && (tab === 'all' || isOperationalOnlyTab)) || (role === 'pharmacist' && (tab === 'all' || tab === 'expiry'))
+    const isOperationalOnlyTab = (role === 'pharmacyAdmin' && ['stock', 'expiry', 'purchase-orders', 'stock-transfers'].includes(tab)) || (role === 'pharmacist' && ['stock', 'expiry'].includes(tab))
+    const shouldFetchOperational = (role === 'pharmacyAdmin' && (tab === 'all' || isOperationalOnlyTab)) || (role === 'pharmacist' && (tab === 'all' || isOperationalOnlyTab))
     const hasExistingData = (isOperationalOnlyTab ? operationalRef.current.length > 0 : itemsRef.current.length > 0) && page === 1
 
     async function load() {
@@ -201,7 +207,7 @@ export default function NotificationCenter({ role }) {
           : Promise.resolve(null)
         const operationalPromise = shouldFetchOperational
           ? (role === 'pharmacist'
-              ? fetchPharmacistExpiryAlerts({ signal: controller.signal })
+              ? fetchPharmacistOperationalAlerts({ scope: tab, signal: controller.signal })
               : fetchAdminOperationalAlerts({ scope: tab, signal: controller.signal })
             ).catch((opErr) => {
               if (opErr?.name === 'AbortError' || opErr?.name === 'CanceledError') throw opErr
@@ -213,7 +219,14 @@ export default function NotificationCenter({ role }) {
         if (!current || controller.signal.aborted) return
 
         if (opAlerts !== null) {
-          setOperationalAlerts(opAlerts)
+          if (tab === 'all') {
+            setOperationalAlerts(opAlerts)
+          } else {
+            setOperationalAlerts((prev) => {
+              const retained = prev.filter((item) => item.category !== tab)
+              return [...retained, ...opAlerts]
+            })
+          }
         }
 
         if (response !== null) {
@@ -624,7 +637,7 @@ export default function NotificationCenter({ role }) {
         ['sent', 'Sent'],
       ]
     : role === 'pharmacist'
-      ? [['all', 'All'], ['unread', 'Unread'], ['read', 'Read'], ['expiry', 'Expiry Alerts']]
+      ? [['all', 'All'], ['unread', 'Unread'], ['read', 'Read'], ['stock', 'Stock Alerts'], ['expiry', 'Expiry Alerts']]
       : [['all', 'All'], ['unread', 'Unread'], ['read', 'Read'], ...(canSend ? [['sent', 'Sent']] : [])]
   const unread = counts.unread ?? items.filter((item) => item.status === 'unread').length
 
@@ -686,6 +699,22 @@ export default function NotificationCenter({ role }) {
   }
 
   function navigateToRecord(item) {
+    if (role === 'pharmacist') {
+      const statusParam = item.stockViewTarget === 'out'
+        ? 'out of stock'
+        : item.stockViewTarget === 'low'
+          ? 'low stock'
+          : item.expiryViewTarget === 'expired'
+            ? 'expiry:expired'
+            : item.expiryViewTarget === 'expiring-today'
+              ? 'expiry:expiring-today'
+              : 'expiry:expiring-soon'
+      const params = new URLSearchParams({ status: statusParam })
+      const q = item.searchTerm || item.batchNumber || item.medicineCode || item.medicineName || ''
+      if (q) params.set('search', q)
+      navigate(`/pharmacist/medicines?${params.toString()}`)
+      return
+    }
     if (item.category === 'purchase-orders' && canViewPO) {
       const q = item.searchTerm || item.purchaseOrderNumber || ''
       navigate(q ? `/admin/purchase-orders?search=${encodeURIComponent(q)}` : '/admin/purchase-orders')
@@ -711,7 +740,7 @@ export default function NotificationCenter({ role }) {
         {displayedItems.map((item, index) => {
           const severity = item.severity || 'normal'
           const severityLabel = severity === 'critical' ? 'Critical' : severity === 'high' ? 'High' : 'Normal'
-          const metaPairs = (role === 'pharmacyAdmin' || (role === 'pharmacist' && item.category === 'expiry')) ? [
+          const metaPairs = (role === 'pharmacyAdmin' || (role === 'pharmacist' && (item.category === 'expiry' || item.category === 'stock'))) ? [
             item.medicineName ? ['Medicine', item.medicineName] : null,
             item.medicineCode ? ['Code', item.medicineCode] : null,
             item.batchNumber ? ['Batch', item.batchNumber] : null,
@@ -726,8 +755,8 @@ export default function NotificationCenter({ role }) {
             item.emailDeliveryStatus ? ['Email', item.emailDeliveryStatus] : null,
           ].filter(Boolean) : []
 
-          return <article className={`notification-center-row is-${item.status}${role === 'pharmacyAdmin' && severity ? ` is-severity-${severity}` : ''}`} key={item.id || `missing-${index}`}>
-            <span className={`notification-center-icon${role === 'pharmacyAdmin' && severity ? ` is-severity-${severity}` : ''}`}><NotificationIcon send={item.status === 'sent'} /></span>
+          return <article className={`notification-center-row is-${item.status}${(role === 'pharmacyAdmin' || role === 'pharmacist') && severity ? ` is-severity-${severity}` : ''}`} key={item.id || `missing-${index}`}>
+            <span className={`notification-center-icon${(role === 'pharmacyAdmin' || role === 'pharmacist') && severity ? ` is-severity-${severity}` : ''}`}><NotificationIcon send={item.status === 'sent'} /></span>
             <div className="notification-center-copy">
               <div className="notification-center-title-line">
                 <h2 translate="no">{item.isPlanInquiry && <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '99px', background: '#ccfbf1', color: '#0f766e', fontSize: '10px', fontWeight: 800, marginRight: '8px' }}>Plan Inquiry</span>}{item.title}</h2>
@@ -762,6 +791,9 @@ export default function NotificationCenter({ role }) {
               <div className="notification-center-row-actions">
                 {item.category === 'expiry' && (role === 'pharmacist' || canViewExpiryAlerts) ? (
                   <button type="button" onClick={() => navigateToExpiryDetails(item)}>View Details</button>
+                ) : null}
+                {role === 'pharmacist' && item.category === 'stock' ? (
+                  <button type="button" onClick={() => navigateToRecord(item)}>View Stock</button>
                 ) : null}
                 {role === 'pharmacyAdmin' && (item.category === 'stock' || item.category === 'expiry') && canViewStock ? (
                   <button type="button" onClick={() => navigateToRecord(item)}>View Stock</button>

@@ -441,4 +441,8 @@
 }
 
 /* Keep pharmacy cards consistent with the Admin Management reference. */
-.super-admin-shell .super-admin-module-panel:has(.branches-name-cell) { border-radius: 13px; }
+.super-admin-shell .super-admin-module-panel:has(.branches-name-cell) {
+  border-radius: 13px;
+  background: transparent !important;
+  box-shadow: none !important;
+}

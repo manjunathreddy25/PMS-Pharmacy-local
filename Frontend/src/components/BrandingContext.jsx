@@ -164,20 +164,34 @@ export function BrandingProvider({ children }) {
     } catch { /* ignore offline public branding errors */ }
   }, [])
 
+  const hasPharmacySessionToken = useCallback(() => {
+    if (typeof window !== 'undefined' && String(window.location?.pathname || '').startsWith('/super-admin')) {
+      return false
+    }
+    const pathname = typeof window !== 'undefined' ? String(window.location?.pathname || '') : ''
+    if (pathname.startsWith('/pharmacist')) {
+      return Boolean(authTokenFor('pharmacy/branding', 'pharmacist'))
+    }
+    if (pathname.startsWith('/admin')) {
+      return Boolean(authTokenFor('pharmacy/branding', 'pharmacyAdmin'))
+    }
+    return Boolean(authTokenFor('pharmacy/branding', 'pharmacyAdmin') || authTokenFor('pharmacy/branding', 'pharmacist'))
+  }, [])
+
   const syncPharmacyLogoFromStorage = useCallback(async ({ revalidate = false } = {}) => {
     try {
       const record = await loadPharmacyLogo()
       applyPharmacyRecord(record)
-      if (revalidate && authTokenFor('pharmacy/branding/logo')) {
+      if (revalidate && hasPharmacySessionToken()) {
         await revalidatePharmacyLogo()
       }
     } catch {
       setPharmacyLogoState((prev) => ({ ...prev, loading: false }))
     }
-  }, [applyPharmacyRecord])
+  }, [applyPharmacyRecord, hasPharmacySessionToken])
 
   const syncPharmacyBrandingFromServer = useCallback(async () => {
-    if (!authTokenFor('pharmacy/branding')) {
+    if (!hasPharmacySessionToken()) {
       setPharmacyName('')
       return
     }
@@ -254,7 +268,7 @@ export function BrandingProvider({ children }) {
       lastRevalidateAtRef.current = Date.now()
       revalidateAppLogo().catch(() => {})
       syncSystemBrandingFromServer().catch(() => {})
-      if (authTokenFor('pharmacy/branding')) {
+      if (hasPharmacySessionToken()) {
         revalidatePharmacyLogo().catch(() => {})
         syncPharmacyBrandingFromServer().catch(() => {})
       }

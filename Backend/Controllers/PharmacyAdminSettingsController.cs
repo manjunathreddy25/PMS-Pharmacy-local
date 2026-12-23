@@ -11,7 +11,7 @@ namespace AuthDemo.Controllers;
 
 [ApiController]
 [Route("api/pharmacy/settings")]
-[Authorize(Roles = "PharmacyAdmin")]
+[Authorize(Roles = "PharmacyAdmin,Pharmacist")]
 public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
@@ -47,6 +47,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
     // This endpoint deliberately does not require an active pharmacy, so its
     // authenticated admin can reactivate the pharmacy after deactivation.
     [HttpPatch("pharmacy-status")]
+    [Authorize(Roles = "PharmacyAdmin")]
     public async Task<IActionResult> ChangeOwnPharmacyStatus(
         [FromBody] StatusDto dto, CancellationToken ct)
     {
@@ -78,6 +79,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
 
     // DELETE /api/pharmacy/settings/pharmacy - soft delete, preserve historical data.
     [HttpDelete("pharmacy")]
+    [Authorize(Roles = "PharmacyAdmin")]
     public async Task<IActionResult> SoftDeleteOwnPharmacy(CancellationToken ct)
     {
         var isAssignedAdmin = await _db.Users.AsNoTracking().AnyAsync(u =>
@@ -105,8 +107,20 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken ct)
     {
-        var permissionError = await CheckSettingsPermission("View");
-        if (permissionError != null) return permissionError;
+        if (User.IsInRole("PharmacyAdmin"))
+        {
+            var permissionError = await CheckSettingsPermission("View");
+            if (permissionError != null) return permissionError;
+        }
+        else
+        {
+            var isAssignedPharmacist = await _db.Users.AsNoTracking().AnyAsync(u =>
+                u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
+                u.AccountStatus == "Active" && u.PharmacyId == PharmacyId && u.BranchId == BranchId, ct);
+            if (!isAssignedPharmacist)
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    new { Success = false, Message = "You do not have access to this branch settings." });
+        }
 
         var pharmacy = await _db.Pharmacies.AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == PharmacyId, ct);
@@ -164,6 +178,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
     }
 
     [HttpPut]
+    [Authorize(Roles = "PharmacyAdmin")]
     public async Task<IActionResult> Save([FromBody] PharmacyAdminSettingsDto dto, CancellationToken ct)
     {
         var permissionError = await CheckSettingsPermission("Edit");
@@ -340,6 +355,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
     }
 
     [HttpPost("logo")]
+    [Authorize(Roles = "PharmacyAdmin")]
     [RequestSizeLimit(2 * 1024 * 1024)]
     public async Task<IActionResult> UploadPharmacyLogo(IFormFile file, CancellationToken ct)
     {
@@ -393,6 +409,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
     }
 
     [HttpDelete("logo")]
+    [Authorize(Roles = "PharmacyAdmin")]
     public async Task<IActionResult> RemovePharmacyLogo(CancellationToken ct)
     {
         var permissionError = await CheckSettingsPermission("Edit");
@@ -445,6 +462,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
     }
 
     [HttpPost("bill-template/logo")]
+    [Authorize(Roles = "PharmacyAdmin")]
     [RequestSizeLimit(2 * 1024 * 1024)]
     public async Task<IActionResult> UploadBillTemplateLogo(IFormFile file, CancellationToken ct)
     {

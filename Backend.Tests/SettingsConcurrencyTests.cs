@@ -208,6 +208,6 @@ public class SettingsConcurrencyTests
             .GetCustomAttributes(typeof(AuthorizeAttribute), true)
             .Cast<AuthorizeAttribute>()
             .FirstOrDefault();
-        Assert.Equal("PharmacyAdmin", adminAttr?.Roles);
+        Assert.Equal("PharmacyAdmin,Pharmacist", adminAttr?.Roles);
     }
 }

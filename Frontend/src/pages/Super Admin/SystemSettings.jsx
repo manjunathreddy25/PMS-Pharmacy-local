@@ -80,6 +80,11 @@ function unwrap(response) {
   return response?.data?.settings || response?.data?.configuration || response?.settings || response?.configuration || response?.data || response || {}
 }
 
+function isSettingsConcurrencyConflict(error) {
+  const message = String(error?.message || error || '').toLowerCase()
+  return message.includes('expected to affect') || message.includes('optimistic concurrency') || message.includes('data may have been modified or deleted')
+}
+
 function SettingsIcon({ name }) {
   const paths = {
     general: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1" /></>,
@@ -358,6 +363,19 @@ function SystemSettings() {
       setFeedback(successMsg)
       showToast(successMsg, 'success')
     } catch (requestError) {
+      if (isSettingsConcurrencyConflict(requestError)) {
+        const msg = 'These settings were changed or removed on the server. The latest settings were loaded; please review them and save again.'
+        setError(msg)
+        showToast(msg, 'warning')
+        try {
+          const latest = unwrap(await getSuperAdminSettings())
+          setSettings({ ...initialSettings, ...latest })
+        } catch {
+          // Keep the friendly conflict message if the refresh also fails.
+        }
+        setSaving(false)
+        return
+      }
       const msg = requestError?.message || 'Failed to save system settings to the server.'
       setError(msg)
       showToast(msg, 'error')

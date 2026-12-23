@@ -283,4 +283,4 @@ static string MaskPassword(string connStr)
     if (idx < 0) return connStr;
     var end = connStr.IndexOf(';', idx);
     return end < 0 ? connStr[..(idx + 9)] + "***" : connStr[..(idx + 9)] + "***" + connStr[end..];
-}
+}          

@@ -11,7 +11,6 @@ import {
   getPharmacistAssignedBranch,
   matchesMedicineBranch,
   formatExcelDate,
-  clearLocalMedicinesCache,
   getPharmacistInventory,
   readStoredToken
 } from '../../config/api'
@@ -98,7 +97,11 @@ export default function PharmacistMedicines() {
   const [assignedBranch, setAssignedBranch] = useState(() => getPharmacistAssignedBranch())
   const [warningDays, setWarningDays] = useState(DEFAULT_EXPIRY_WARNING_DAYS)
   const inFlightRef = useRef(false)
-  const refreshPendingRef = useRef(false)
+  const pendingMutationRef = useRef(false)
+  const mountedRef = useRef(true)
+  const lastFetchedAtRef = useRef(0)
+  const syncTimerRef = useRef(null)
+  const hasLoadedOnceRef = useRef(false)
 
   // Search & Filter state
   const [query, setQuery] = useState(() => new URLSearchParams(location.search || '').get('search') || '')
@@ -126,53 +129,62 @@ export default function PharmacistMedicines() {
   const [viewingMedicine, setViewingMedicine] = useState(null)
 
   // Load medicines - fetch from backend API with authenticated pharmacist token & assigned branch
-  async function loadMedicinesData(forceFresh = false) {
-    if (inFlightRef.current) { refreshPendingRef.current = true; return }
+  async function loadMedicinesData({ silent = false, source = 'manual' } = {}) {
+    if (!mountedRef.current) return
+    if (inFlightRef.current) {
+      if (source === 'mutation') {
+        pendingMutationRef.current = true
+      }
+      return
+    }
     inFlightRef.current = true
 
     try {
-      setLoading(true)
+      if (!silent || !hasLoadedOnceRef.current) {
+        setLoading(true)
+      }
       setApiError(null)
 
       const token = readStoredToken('pharmacistToken')
       if (!token) {
+        if (!mountedRef.current) return
         setApiError({
           status: 401,
           message: 'Your session has expired. Please log in again.',
           type: '401'
         })
         setAllMedicines([])
-        setLoading(false)
-        inFlightRef.current = false
         return
       }
 
       const currentAssigned = getPharmacistAssignedBranch()
-      setAssignedBranch(currentAssigned)
-
-      if (forceFresh) {
-        clearLocalMedicinesCache()
-      }
+      setAssignedBranch((prev) => {
+        const prevKey = `${prev?.id ?? prev?.branchId ?? ''}|${prev?.name ?? prev?.branchName ?? ''}`
+        const nextKey = `${currentAssigned?.id ?? currentAssigned?.branchId ?? ''}|${currentAssigned?.name ?? currentAssigned?.branchName ?? ''}`
+        return prevKey === nextKey ? prev : currentAssigned
+      })
 
       const branchId = currentAssigned?.id || currentAssigned?.branchId || ''
       const listParams = { authRole: 'pharmacist' }
       if (branchId) listParams.branchId = branchId
 
-      const res = await listMedicines(listParams, { cache: 'no-store', dedupe: false })
+      const res = await listMedicines(listParams, { cache: 'no-store' })
       const serverList = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
       let combined = serverList
 
       try {
         const invParams = branchId ? { branchId } : {}
         const [invRes, detailsRes, pharmSettingsRes] = await Promise.allSettled([
-          getPharmacistInventory(invParams, { cache: 'no-store', dedupe: false }),
+          getPharmacistInventory(invParams, { cache: 'no-store' }),
           getInventoryStockDetails({ pageNumber: 1, pageSize: 100 }, { authRole: 'pharmacist', cache: 'no-store' }).catch(() => null),
           getPharmacySettings({ authRole: 'pharmacist', cache: 'no-store' }).catch(() => null),
         ])
         if (pharmSettingsRes.status === 'fulfilled' && pharmSettingsRes.value) {
           const settings = pharmSettingsRes.value?.settings || pharmSettingsRes.value?.data?.settings || {}
           const h = Number(settings?.expiryAlertHorizonDays ?? settings?.ExpiryAlertHorizonDays ?? settings?.expiryAlertDays)
-          if (Number.isFinite(h) && h > 0) setWarningDays(h)
+          if (Number.isFinite(h) && h > 0 && mountedRef.current) {
+            setWarningDays((prev) => (prev === h ? prev : h))
+          }
         }
         if (invRes.status === 'fulfilled') {
           const inventory = returnList(invRes.value)
@@ -227,10 +239,14 @@ export default function PharmacistMedicines() {
         }
       }
 
+      if (!mountedRef.current) return
+      hasLoadedOnceRef.current = true
+      lastFetchedAtRef.current = Date.now()
       setAllMedicines(combined)
-      setViewingMedicine(current => current ? combined.find(item => String(getId(item)) === String(getId(current))) || current : null)
+      setViewingMedicine((current) => (current ? combined.find((item) => String(getId(item)) === String(getId(current))) || current : null))
       setApiError(null)
     } catch (err) {
+      if (!mountedRef.current) return
       console.error('Pharmacist Medicines fetch error:', err?.status || err?.message || err)
       const status = Number(err?.status || err?.statusCode || 0)
       let errorType = 'other'
@@ -259,41 +275,77 @@ export default function PharmacistMedicines() {
       })
       setAllMedicines([])
     } finally {
-      setLoading(false)
       inFlightRef.current = false
-      if (refreshPendingRef.current) {
-        refreshPendingRef.current = false
-        queueMicrotask(() => loadMedicinesData(true))
+      if (mountedRef.current) {
+        setLoading(false)
+        if (pendingMutationRef.current) {
+          pendingMutationRef.current = false
+          queueMicrotask(() => {
+            if (mountedRef.current) {
+              loadMedicinesData({ silent: true, source: 'mutation' })
+            }
+          })
+        }
+      } else {
+        pendingMutationRef.current = false
       }
     }
   }
 
   useEffect(() => {
-    loadMedicinesData(true)
+    mountedRef.current = true
+    loadMedicinesData({ silent: false, source: 'mount' })
 
-    function handleSync() {
-      loadMedicinesData(true)
+    const PASSIVE_SYNC_COOLDOWN_MS = 30000
+    const SYNC_DEBOUNCE_MS = 300
+
+    function scheduleSync(source) {
+      if (!mountedRef.current) return
+      if (source === 'passive' && Date.now() - lastFetchedAtRef.current < PASSIVE_SYNC_COOLDOWN_MS) {
+        return
+      }
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current)
+      }
+      syncTimerRef.current = setTimeout(() => {
+        syncTimerRef.current = null
+        loadMedicinesData({ silent: true, source })
+      }, SYNC_DEBOUNCE_MS)
+    }
+
+    function handleMutationSync(event) {
+      if (event?.detail?.action === 'cache_cleared') return
+      scheduleSync('mutation')
     }
     function handleStorageSync(e) {
       if (e?.key && !['pms:inventory-sync-ts', 'workingBranchId', 'pharmacistAssignment', 'pharmacistUser'].includes(e.key)) return
-      handleSync()
+      scheduleSync('mutation')
+    }
+    function handleFocusSync() {
+      scheduleSync('passive')
     }
     function handleVisibilitySync() {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        handleSync()
+        scheduleSync('passive')
       }
     }
-    window.addEventListener('pms:medicines-updated', handleSync)
-    window.addEventListener('pms:stock-updated', handleSync)
-    window.addEventListener('pms:medicine-returns-updated', handleSync)
-    window.addEventListener('focus', handleSync)
+    window.addEventListener('pms:medicines-updated', handleMutationSync)
+    window.addEventListener('pms:stock-updated', handleMutationSync)
+    window.addEventListener('pms:medicine-returns-updated', handleMutationSync)
+    window.addEventListener('focus', handleFocusSync)
     window.addEventListener('storage', handleStorageSync)
     document.addEventListener('visibilitychange', handleVisibilitySync)
     return () => {
-      window.removeEventListener('pms:medicines-updated', handleSync)
-      window.removeEventListener('pms:stock-updated', handleSync)
-      window.removeEventListener('pms:medicine-returns-updated', handleSync)
-      window.removeEventListener('focus', handleSync)
+      mountedRef.current = false
+      pendingMutationRef.current = false
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = null
+      }
+      window.removeEventListener('pms:medicines-updated', handleMutationSync)
+      window.removeEventListener('pms:stock-updated', handleMutationSync)
+      window.removeEventListener('pms:medicine-returns-updated', handleMutationSync)
+      window.removeEventListener('focus', handleFocusSync)
       window.removeEventListener('storage', handleStorageSync)
       document.removeEventListener('visibilitychange', handleVisibilitySync)
     }
@@ -445,7 +497,7 @@ export default function PharmacistMedicines() {
         <button
           type="button"
           className="btn-secondary"
-          onClick={() => loadMedicinesData(true)}
+          onClick={() => loadMedicinesData({ silent: false, source: 'manual' })}
           disabled={loading}
           style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', opacity: loading ? 0.7 : 1, cursor: loading ? 'not-allowed' : 'pointer' }}
         >
@@ -467,7 +519,7 @@ export default function PharmacistMedicines() {
         </button>
       }
     >
-      <div className="med-layout-container" style={{ margin: 0, gap: '10px' }}>
+      <div className="med-layout-container pharmacist-medicines-layout" style={{ margin: 0, gap: '10px' }}>
         {/* Summary Stat Cards */}
         <div
           className="med-summary-grid"
@@ -481,44 +533,6 @@ export default function PharmacistMedicines() {
             marginBottom: 0
           }}
         >
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expiring-soon' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fff7ed', color: '#ea580c' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <circle cx="12" cy="12" r="10"/>
-                <polyline points="12 6 12 12 16 14"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expiring Soon</label>
-              <span style={{ color: '#ea580c' }}>{metrics.expiringSoonCount}</span>
-            </div>
-          </div>
-
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expired' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fef2f2', color: '#dc2626' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <rect x="3" y="4" width="18" height="18" rx="2"/>
-                <path d="M16 2v4M8 2v4M3 10h18M14 14l-4 4m0-4 4 4"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expired Medicines</label>
-              <span style={{ color: '#dc2626' }}>{metrics.expiredCount}</span>
-            </div>
-          </div>
-
           <div className="med-summary-card">
             <div className="med-summary-icon-container" style={{ background: '#ecfdf5', color: '#059669' }}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
@@ -532,44 +546,6 @@ export default function PharmacistMedicines() {
             </div>
           </div>
 
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expiring-soon' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fff7ed', color: '#ea580c' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <circle cx="12" cy="12" r="10"/>
-                <polyline points="12 6 12 12 16 14"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expiring Soon</label>
-              <span style={{ color: '#ea580c' }}>{metrics.expiringSoonCount}</span>
-            </div>
-          </div>
-
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expired' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fef2f2', color: '#dc2626' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <rect x="3" y="4" width="18" height="18" rx="2"/>
-                <path d="M16 2v4M8 2v4M3 10h18M14 14l-4 4m0-4 4 4"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expired Medicines</label>
-              <span style={{ color: '#dc2626' }}>{metrics.expiredCount}</span>
-            </div>
-          </div>
-
           <div className="med-summary-card">
             <div className="med-summary-icon-container" style={{ background: '#f0fdf4', color: '#16a34a' }}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
@@ -580,44 +556,6 @@ export default function PharmacistMedicines() {
             <div className="med-summary-info">
               <label>Active in Stock</label>
               <span style={{ color: '#16a34a' }}>{metrics.active}</span>
-            </div>
-          </div>
-
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expiring-soon' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fff7ed', color: '#ea580c' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <circle cx="12" cy="12" r="10"/>
-                <polyline points="12 6 12 12 16 14"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expiring Soon</label>
-              <span style={{ color: '#ea580c' }}>{metrics.expiringSoonCount}</span>
-            </div>
-          </div>
-
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expired' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fef2f2', color: '#dc2626' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <rect x="3" y="4" width="18" height="18" rx="2"/>
-                <path d="M16 2v4M8 2v4M3 10h18M14 14l-4 4m0-4 4 4"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expired Medicines</label>
-              <span style={{ color: '#dc2626' }}>{metrics.expiredCount}</span>
             </div>
           </div>
 
@@ -635,44 +573,6 @@ export default function PharmacistMedicines() {
             </div>
           </div>
 
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expiring-soon' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fff7ed', color: '#ea580c' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <circle cx="12" cy="12" r="10"/>
-                <polyline points="12 6 12 12 16 14"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expiring Soon</label>
-              <span style={{ color: '#ea580c' }}>{metrics.expiringSoonCount}</span>
-            </div>
-          </div>
-
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expired' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fef2f2', color: '#dc2626' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <rect x="3" y="4" width="18" height="18" rx="2"/>
-                <path d="M16 2v4M8 2v4M3 10h18M14 14l-4 4m0-4 4 4"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expired Medicines</label>
-              <span style={{ color: '#dc2626' }}>{metrics.expiredCount}</span>
-            </div>
-          </div>
-
           <div className="med-summary-card">
             <div className="med-summary-icon-container" style={{ background: '#fef2f2', color: '#dc2626' }}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
@@ -684,44 +584,6 @@ export default function PharmacistMedicines() {
             <div className="med-summary-info">
               <label>Out of Stock</label>
               <span style={{ color: '#dc2626' }}>{metrics.outStock}</span>
-            </div>
-          </div>
-
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expiring-soon' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fff7ed', color: '#ea580c' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <circle cx="12" cy="12" r="10"/>
-                <polyline points="12 6 12 12 16 14"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expiring Soon</label>
-              <span style={{ color: '#ea580c' }}>{metrics.expiringSoonCount}</span>
-            </div>
-          </div>
-
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expired' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fef2f2', color: '#dc2626' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <rect x="3" y="4" width="18" height="18" rx="2"/>
-                <path d="M16 2v4M8 2v4M3 10h18M14 14l-4 4m0-4 4 4"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expired Medicines</label>
-              <span style={{ color: '#dc2626' }}>{metrics.expiredCount}</span>
             </div>
           </div>
 
@@ -870,7 +732,7 @@ export default function PharmacistMedicines() {
                   <button
                     type="button"
                     className="med-btn med-btn-primary"
-                    onClick={() => loadMedicinesData(true)}
+                    onClick={() => loadMedicinesData({ silent: false, source: 'manual' })}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',

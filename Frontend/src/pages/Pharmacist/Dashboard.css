@@ -338,4 +338,48 @@
   min-width: 0;
 }
 
+/* Keep the lower dashboard cards reachable instead of clipping them inside
+   the desktop viewport-height shell. */
+@media (min-width: 901px) {
+  .pharmacist-page .pharmacist-main:has(.pd-dashboard) {
+    height: auto !important;
+    min-height: 100dvh !important;
+    overflow: visible !important;
+  }
+
+  .pharmacist-page .pharmacist-content.is-dashboard:has(.pd-dashboard) {
+    display: block !important;
+    flex: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  .pharmacist-page .pd-dashboard {
+    display: grid !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  .pd-dashboard .pd-main-row > .pd-panel {
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  .pd-dashboard .pd-main-row {
+    flex: none !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    align-items: start;
+  }
+
+  .pd-dashboard .pd-side-stack {
+    min-height: 0;
+  }
+
+  .pd-dashboard .pd-table-wrap {
+    overflow: visible !important;
+  }
+}
+
 
