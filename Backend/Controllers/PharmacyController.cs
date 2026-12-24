@@ -1115,11 +1115,10 @@ public class PharmacyController : PharmacyApiControllerBase
             .AsNoTracking()
             .Where(x => x.PharmacyId == PharmacyId);
 
-        if (isActive.HasValue)
-        {
-            query = query.Where(x =>
-                x.IsActive == isActive.Value);
-        }
+        // Default to active branches only unless caller explicitly requests inactive ones.
+        query = isActive.HasValue
+            ? query.Where(x => x.IsActive == isActive.Value)
+            : query.Where(x => x.IsActive);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -1145,6 +1144,7 @@ public class PharmacyController : PharmacyApiControllerBase
                 BranchId = _db.PharmacyBranchIdentities.Where(i => i.PharmacyId == x.PharmacyId && i.ExistingBranchId == x.Id).Select(i => (int?)i.BranchId).FirstOrDefault(),
                 x.PharmacyId,
                 BranchName = x.Name,
+                x.IsMainBranch,
                 x.Phone,
                 x.Email,
                 x.Address,
@@ -1161,6 +1161,9 @@ public class PharmacyController : PharmacyApiControllerBase
         // Calculate Location in C# after SQL execution.
         var branches = rows.Select(x => new
         {
+            Id = x.BranchId,
+            Name = x.BranchName,
+            x.IsMainBranch,
             x.BranchId,
             x.PharmacyId,
             x.BranchName,

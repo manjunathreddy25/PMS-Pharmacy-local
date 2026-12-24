@@ -474,6 +474,7 @@ public sealed class CreateStockTransferDto
     public string MedicineName { get; set; } = string.Empty;
     public string BatchNumber { get; set; } = string.Empty;
     public int TransferQuantity { get; set; }
+    public string Notes { get; set; } = string.Empty;
     public string RequestedBy { get; set; } = string.Empty;
     public string ApprovedBy { get; set; } = string.Empty;
 }

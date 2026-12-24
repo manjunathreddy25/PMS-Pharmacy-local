@@ -985,6 +985,10 @@ public DbSet<Branch> Branches { get; set; }
         modelBuilder.Entity<MedicineBatch>()
             .HasIndex(x => new { x.InventoryId, x.ExpiryDate, x.IsQuarantined, x.IsRecalled });
 
+        modelBuilder.Entity<MedicineBatch>()
+            .HasIndex(x => new { x.InventoryId, x.BatchNumber })
+            .IsUnique();
+
         modelBuilder.Entity<PharmacyShift>()
             .HasIndex(x => new { x.PharmacyId, x.BranchId, x.UserId, x.Status });
 

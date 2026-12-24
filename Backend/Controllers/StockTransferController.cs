@@ -132,6 +132,28 @@ public class StockTransferController : PharmacyApiControllerBase
         if (!await TransferBranchesBelongToPharmacyAsync(transfer))
             return Conflict(new { Success = false, Message = "Transfer references an invalid pharmacy branch." });
         if (transfer.Status != "Requested") return Conflict(new { Success = false, Message = "Only requested transfers can be edited." });
+
+        var sourceInventory = await _db.Inventories.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.PharmacyId == PharmacyId && x.BranchId == transfer.FromBranchId && x.MedicineId == transfer.MedicineId);
+        if (sourceInventory == null)
+            return BadRequest(new { Success = false, Message = "Medicine inventory was not found in the source branch." });
+        if (sourceInventory.AvailableStock < request.Quantity)
+            return BadRequest(new { Success = false, Message = "Insufficient available stock for this transfer." });
+
+        if (transfer.MedicineBatchId.HasValue)
+        {
+            var batch = await _db.MedicineBatches.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.Id == transfer.MedicineBatchId.Value && x.InventoryId == sourceInventory.Id);
+            if (batch == null)
+                return BadRequest(new { Success = false, Message = "Selected batch does not belong to this medicine inventory." });
+            if (batch.IsQuarantined || batch.IsRecalled)
+                return BadRequest(new { Success = false, Message = "Quarantined or recalled batch cannot be transferred." });
+            if (batch.ExpiryDate.Date < DateTime.UtcNow.Date)
+                return BadRequest(new { Success = false, Message = "Expired batch cannot be transferred." });
+            if (batch.RemainingQuantity < request.Quantity)
+                return BadRequest(new { Success = false, Message = "Insufficient stock in the selected batch." });
+        }
+
         transfer.Quantity = request.Quantity;
         transfer.Notes = request.Notes?.Trim() ?? string.Empty;
         await _db.SaveChangesAsync();
@@ -289,7 +311,7 @@ public class StockTransferController : PharmacyApiControllerBase
                 });
             }
 
-            if (batch.IsQuarantined)
+            if (batch.IsQuarantined || batch.IsRecalled)
             {
                 return BadRequest(new
                 {
@@ -299,7 +321,7 @@ public class StockTransferController : PharmacyApiControllerBase
                 });
             }
 
-            if (batch.ExpiryDate <=
+            if (batch.ExpiryDate.Date <
                 DateTime.UtcNow.Date)
             {
                 return BadRequest(new
@@ -355,11 +377,11 @@ public class StockTransferController : PharmacyApiControllerBase
                     quantity,
 
                 Notes =
-                    string.Empty,
+                    dto.Notes?.Trim() ?? string.Empty,
 
                 RequestedByUserId = UserId,
                 RequestedBy = string.IsNullOrWhiteSpace(dto.RequestedBy) ? User.Identity?.Name ?? string.Empty : dto.RequestedBy.Trim(),
-                ApprovedBy = dto.ApprovedBy?.Trim() ?? string.Empty
+                ApprovedBy = string.Empty
             };
 
         _db.StockTransfers.Add(item);
@@ -620,7 +642,7 @@ public class StockTransferController : PharmacyApiControllerBase
 
         if (item.Status != "Requested")
         {
-            return BadRequest(new
+            return Conflict(new
             {
                 Success = false,
                 Message =
@@ -704,13 +726,25 @@ public class StockTransferController : PharmacyApiControllerBase
 
             if (item.Status != "Approved")
             {
-                return BadRequest(new
+                return Conflict(new
                 {
                     Success = false,
                     Message =
-                        "Transfer must be approved before dispatch."
+                        item.Status == "Dispatched" || item.Status == "Received"
+                            ? "Transfer has already been dispatched."
+                            : "Transfer must be approved before dispatch."
                 });
             }
+
+            var sourceBranchActive = await _db.Branches.AsNoTracking()
+                .AnyAsync(x => x.Id == item.FromBranchId && x.PharmacyId == PharmacyId && x.IsActive);
+            if (!sourceBranchActive)
+                return BadRequest(new { Success = false, Message = "Source branch was not found or is inactive." });
+
+            var alreadyDispatchedTx = await _db.StockTransactions.AsNoTracking()
+                .AnyAsync(t => t.ReferenceType == "StockTransfer" && t.ReferenceId == item.Id && t.TransactionType == "BranchTransferOut");
+            if (alreadyDispatchedTx)
+                return Conflict(new { Success = false, Message = "Transfer dispatch transaction already exists." });
 
             var inventory =
                 await _db.Inventories
@@ -767,7 +801,7 @@ public class StockTransferController : PharmacyApiControllerBase
                     });
                 }
 
-                if (sourceBatch.IsQuarantined)
+                if (sourceBatch.IsQuarantined || sourceBatch.IsRecalled)
                 {
                     return BadRequest(new
                     {
@@ -933,13 +967,25 @@ public class StockTransferController : PharmacyApiControllerBase
 
             if (item.Status != "Dispatched")
             {
-                return BadRequest(new
+                return Conflict(new
                 {
                     Success = false,
                     Message =
-                        "Only dispatched transfers can be received."
+                        item.Status == "Received"
+                            ? "Transfer has already been received."
+                            : "Only dispatched transfers can be received."
                 });
             }
+
+            var destinationBranchActive = await _db.Branches.AsNoTracking()
+                .AnyAsync(x => x.Id == item.ToBranchId && x.PharmacyId == PharmacyId && x.IsActive);
+            if (!destinationBranchActive)
+                return BadRequest(new { Success = false, Message = "Destination branch was not found or is inactive." });
+
+            var alreadyReceivedTx = await _db.StockTransactions.AsNoTracking()
+                .AnyAsync(t => t.ReferenceType == "StockTransfer" && t.ReferenceId == item.Id && t.TransactionType == "BranchTransferIn");
+            if (alreadyReceivedTx)
+                return Conflict(new { Success = false, Message = "Transfer receipt transaction already exists." });
 
             // =================================================
             // DESTINATION INVENTORY
@@ -1135,7 +1181,7 @@ public class StockTransferController : PharmacyApiControllerBase
 
             await transaction.CommitAsync();
 
-            try { await _notifications.NotifyStockTransferEventAsync(item.Id, "Completed"); } catch { }
+            try { await _notifications.NotifyStockTransferEventAsync(item.Id, "Received"); } catch { }
 
             return Ok(new
             {
