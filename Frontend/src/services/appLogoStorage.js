@@ -811,9 +811,6 @@ let inFlightPharmacyRemoteFetch = null
 let lastPharmacyRemoteCheckedAt = 0
 
 function resolvePharmacyBrandingToken() {
-  if (typeof window !== 'undefined' && String(window.location?.pathname || '').startsWith('/super-admin')) {
-    return ''
-  }
   const pathname = typeof window !== 'undefined' ? String(window.location?.pathname || '') : ''
   if (pathname.startsWith('/pharmacist')) {
     return authTokenFor('pharmacy/branding/logo', 'pharmacist') || ''
@@ -821,7 +818,7 @@ function resolvePharmacyBrandingToken() {
   if (pathname.startsWith('/admin')) {
     return authTokenFor('pharmacy/branding/logo', 'pharmacyAdmin') || ''
   }
-  return authTokenFor('pharmacy/branding/logo', 'pharmacyAdmin') || authTokenFor('pharmacy/branding/logo', 'pharmacist') || ''
+  return ''
 }
 
 async function fetchRemotePharmacyLogoRecord(explicitScope) {

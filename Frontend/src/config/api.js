@@ -471,7 +471,11 @@ export function authTokenFor(path = '', authRole = '') {
       if (superSessionToken) return superSessionToken
     }
     const superAdminFallback = readStoredToken('superAdminToken') || readStoredToken('pharmacySuperAdminToken')
-    if (superAdminFallback && (route.startsWith('/admin') || route.startsWith('/super-admin') || cleanPath.startsWith('pharmacy/'))) {
+    if (
+      superAdminFallback &&
+      !cleanPath.startsWith('pharmacy/branding') &&
+      (route.startsWith('/admin') || route.startsWith('/super-admin') || cleanPath.startsWith('pharmacy/'))
+    ) {
       return superAdminFallback
     }
     return ''
@@ -491,6 +495,9 @@ export function authTokenFor(path = '', authRole = '') {
   if (cleanPath.startsWith('pharmacy/')) {
     if (route.startsWith('/pharmacist')) return readStoredToken('pharmacistToken')
     if (route.startsWith('/admin')) return readStoredToken('pharmacyAdminToken') || readStoredToken('adminToken')
+    if (cleanPath.startsWith('pharmacy/branding')) {
+      return readStoredToken('pharmacyAdminToken') || readStoredToken('pharmacistToken')
+    }
     if (route.startsWith('/super-admin')) return readStoredToken('superAdminToken') || readStoredToken('pharmacySuperAdminToken')
     return readStoredToken('pharmacyAdminToken') || readStoredToken('pharmacistToken') || readStoredToken('superAdminToken')
   }

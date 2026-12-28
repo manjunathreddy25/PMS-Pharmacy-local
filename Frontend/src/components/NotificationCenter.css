@@ -69,6 +69,47 @@
   border-color: #93c5fd;
   color: #0369a1;
 }
+.notification-center .notification-center-icon-btn.is-stock {
+  background: #fef3c7;
+  border-color: #fde68a;
+  color: #b45309;
+}
+.notification-center .notification-center-icon-btn.is-stock:hover:not(:disabled) {
+  background: #fde68a;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+.notification-center .notification-center-icon-btn.is-forward {
+  background: #f3e8ff;
+  border-color: #e9d5ff;
+  color: #7e22ce;
+}
+.notification-center .notification-center-icon-btn.is-forward:hover:not(:disabled) {
+  background: #e9d5ff;
+  border-color: #d8b4fe;
+  color: #6b21a8;
+}
+.notification-center .notification-center-icon-btn.is-read {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+.notification-center .notification-center-icon-btn.is-read:hover:not(:disabled) {
+  background: #d1fae5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+.notification-center .notification-center-refresh-btn {
+  width: 38px;
+  height: 38px;
+  min-height: 38px;
+}
+.notification-center .notification-center-refresh-btn.is-refreshing svg {
+  animation: notification-spin 0.8s linear infinite;
+}
+@keyframes notification-spin {
+  to { transform: rotate(360deg); }
+}
 .notification-center .notification-center-icon-btn.is-delete {
   background: #fef2f2;
   border-color: #fecaca;

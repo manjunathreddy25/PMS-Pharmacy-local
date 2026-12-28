@@ -49,6 +49,66 @@ function TrashIcon() {
   )
 }
 
+function StockIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+      <path d="m3.3 7 8.7 5 8.7-5" />
+      <path d="M12 22V12" />
+    </svg>
+  )
+}
+
+function OrderIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+      <path d="M14 2v6h6" />
+      <path d="M16 13H8M16 17H8M10 9H8" />
+    </svg>
+  )
+}
+
+function TransferIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 3 4 7l4 4" />
+      <path d="M4 7h16" />
+      <path d="m16 21 4-4-4-4" />
+      <path d="M20 17H4" />
+    </svg>
+  )
+}
+
+function ForwardIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m22 2-7 20-4-9-9-4Z" />
+      <path d="M22 2 11 13" />
+    </svg>
+  )
+}
+
+function CheckReadIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M18 6 7 17l-5-5" />
+      <path d="m22 10-7.5 7.5L13 16" />
+    </svg>
+  )
+}
+
+function RefreshIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <path d="M8 16H3v5" />
+    </svg>
+  )
+}
+
 function isSubscriptionRequestNotification(item) {
   if (!item) return false
   if (item.subscriptionRequestId || /^subscription[._-]/i.test(item.category || '')) return true
@@ -731,7 +791,7 @@ export default function NotificationCenter({ role }) {
   }
 
   return <section className="notification-center">
-    <header className="notification-center-heading"><div><h1>Notifications</h1><p>{role === 'superAdmin' ? 'Create and send platform notifications.' : role === 'pharmacyAdmin' ? 'Review inventory, expiry, purchase order, transfer alerts, and staff messages.' : 'Read notifications sent to you by your administrators.'}</p></div><div className="notification-center-actions"><button type="button" onClick={refresh} disabled={loading || refreshing || busy}>{refreshing ? 'Refreshing...' : 'Refresh'}</button><button type="button" onClick={() => changeNotification('all')} disabled={loading || busy || unread === 0}>Mark All Read</button>{canSend ? <button type="button" className="notification-center-send" onClick={() => openComposer()}><NotificationIcon send />Send Notification</button> : null}</div></header>
+    <header className="notification-center-heading"><div><h1>Notifications</h1><p>{role === 'superAdmin' ? 'Create and send platform notifications.' : role === 'pharmacyAdmin' ? 'Review inventory, expiry, purchase order, transfer alerts, and staff messages.' : 'Read notifications sent to you by your administrators.'}</p></div><div className="notification-center-actions"><button type="button" className={`notification-center-icon-btn notification-center-refresh-btn${refreshing ? ' is-refreshing' : ''}`} onClick={refresh} disabled={loading || refreshing || busy} title={refreshing ? 'Refreshing...' : 'Refresh'} aria-label={refreshing ? 'Refreshing...' : 'Refresh'}><RefreshIcon /></button><button type="button" onClick={() => changeNotification('all')} disabled={loading || busy || unread === 0}>Mark All Read</button>{canSend ? <button type="button" className="notification-center-send" onClick={() => openComposer()}><NotificationIcon send />Send Notification</button> : null}</div></header>
     {actionError ? <p className="notification-center-error" role="alert">{actionError}</p> : null}
     <div className="notification-center-panel">
       <nav className="notification-center-tabs" aria-label="Notification filters">{tabs.map(([value, label]) => <button type="button" key={value} className={tab === value ? 'is-active' : ''} aria-pressed={tab === value} onClick={() => changeTab(value)}>{label}{tabCounts[value] != null ? <b>{tabCounts[value]}</b> : null}</button>)}</nav>
@@ -790,23 +850,23 @@ export default function NotificationCenter({ role }) {
               </div>
               <div className="notification-center-row-actions">
                 {item.category === 'expiry' && (role === 'pharmacist' || canViewExpiryAlerts) ? (
-                  <button type="button" onClick={() => navigateToExpiryDetails(item)}>View Details</button>
+                  <button type="button" className="notification-center-icon-btn is-view" onClick={() => navigateToExpiryDetails(item)} title="View Details" aria-label="View Details"><EyeIcon /></button>
                 ) : null}
                 {role === 'pharmacist' && item.category === 'stock' ? (
-                  <button type="button" onClick={() => navigateToRecord(item)}>View Stock</button>
+                  <button type="button" className="notification-center-icon-btn is-stock" onClick={() => navigateToRecord(item)} title="View Stock" aria-label="View Stock"><StockIcon /></button>
                 ) : null}
                 {role === 'pharmacyAdmin' && (item.category === 'stock' || item.category === 'expiry') && canViewStock ? (
-                  <button type="button" onClick={() => navigateToRecord(item)}>View Stock</button>
+                  <button type="button" className="notification-center-icon-btn is-stock" onClick={() => navigateToRecord(item)} title="View Stock" aria-label="View Stock"><StockIcon /></button>
                 ) : null}
                 {role === 'pharmacyAdmin' && item.category === 'purchase-orders' && canViewPO ? (
-                  <button type="button" onClick={() => navigateToRecord(item)}>View Purchase Order</button>
+                  <button type="button" className="notification-center-icon-btn is-view" onClick={() => navigateToRecord(item)} title="View Purchase Order" aria-label="View Purchase Order"><OrderIcon /></button>
                 ) : null}
                 {role === 'pharmacyAdmin' && item.category === 'stock-transfers' && canViewTransfer ? (
-                  <button type="button" onClick={() => navigateToRecord(item)}>View Stock Transfer</button>
+                  <button type="button" className="notification-center-icon-btn is-view" onClick={() => navigateToRecord(item)} title="View Stock Transfer" aria-label="View Stock Transfer"><TransferIcon /></button>
                 ) : null}
                 {isSubscriptionRequestNotification(item) ? <button type="button" className="notification-center-icon-btn is-view" onClick={() => openViewDetails(item)} title="View Request" aria-label="View Request"><EyeIcon /></button> : null}
-                {role === 'pharmacyAdmin' && item.status !== 'sent' ? <button type="button" disabled={busy || !item.id} onClick={() => openComposer(item)}>Forward to Pharmacist</button> : null}
-                {item.status === 'unread' && !item.isOperationalAlert ? <button type="button" disabled={busy || !item.id} onClick={() => changeNotification('read', item.id)}>Mark as Read</button> : null}
+                {role === 'pharmacyAdmin' && item.status !== 'sent' ? <button type="button" className="notification-center-icon-btn is-forward" disabled={busy || !item.id} onClick={() => openComposer(item)} title="Forward to Pharmacist" aria-label="Forward to Pharmacist"><ForwardIcon /></button> : null}
+                {item.status === 'unread' && !item.isOperationalAlert ? <button type="button" className="notification-center-icon-btn is-read" disabled={busy || !item.id} onClick={() => changeNotification('read', item.id)} title="Mark as Read" aria-label="Mark as Read"><CheckReadIcon /></button> : null}
                 {role === 'superAdmin' ? <button type="button" className="notification-center-icon-btn is-delete" disabled={busy || !item.id} onClick={() => changeNotification('delete', item.id)} title="Delete" aria-label="Delete"><TrashIcon /></button> : null}
               </div>
             </div>
@@ -822,7 +882,7 @@ export default function NotificationCenter({ role }) {
       <label>Target Audience<select value={form.audience} disabled={sending} onChange={(event) => { setForm((value) => ({ ...value, audience: event.target.value, recipientId: '' })); setRecipients([]); setRecipientQuery(''); setRecipientPage(1); setRecipientError('') }}>{audiences.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       {targeted ? <><label>Find recipient<input type="search" value={recipientQuery} disabled={sending} placeholder="Search by name or email..." onChange={(event) => { setRecipientQuery(event.target.value); setRecipientPage(1); setRecipients([]); setForm((value) => ({ ...value, recipientId: '' })) }} /></label><label>{form.audience === 'specific-branch' ? 'Select Branch' : form.audience === 'specific-admin' ? 'Select Admin' : 'Select Pharmacist'}<select name="recipientId" required value={form.recipientId} disabled={sending || recipientsLoading} onChange={(event) => setForm((value) => ({ ...value, recipientId: event.target.value }))}><option value="">Select a recipient</option>{recipients.map((item) => <option key={item.id} value={item.id} translate="no">{[item.name || item.email || item.id, item.email && item.name ? item.email : '', item.branchName].filter(Boolean).join(' — ')}</option>)}</select></label>{recipientsLoading ? <p role="status">Loading recipients...</p> : null}{recipientError ? <p className="notification-center-error" role="alert">{recipientError}</p> : !recipientsLoading && !recipients.length ? <p>No eligible recipients found.</p> : null}{moreRecipients ? <button type="button" disabled={recipientsLoading || sending} onClick={() => setRecipientPage((value) => value + 1)}>Load more recipients</button> : null}</> : null}
       {sendError ? <p className="notification-center-error" role="alert">{sendError}</p> : null}
-      <footer><button type="button" disabled={sending} onClick={() => setModalOpen(false)}>Cancel</button><button className="notification-center-send" type="submit" disabled={sending || (targeted && (recipientsLoading || Boolean(recipientError) || !form.recipientId))}>{sending ? 'Sending...' : 'Send Notification'}</button></footer>
+      <footer><button type="button" disabled={sending} onClick={() => setModalOpen(false)}>Cancel</button><button className="notification-center-send" type="submit" disabled={sending || (targeted && (recipientsLoading || Boolean(recipientError) || !form.recipientId))}>{sending ? 'Sending...' : 'Send'}</button></footer>
     </form></div></div> : null}
 
     {viewModalOpen ? (

@@ -16,6 +16,8 @@ import {
 } from '../config/api'
 import './ChangePasswordForm.css'
 
+const MAX_PASSWORD_LENGTH = 32
+
 function getPasswordStrength(password) {
   if (!password) return { score: 0, label: 'Not entered', tone: 'empty' }
   const checks = [
@@ -56,7 +58,7 @@ export default function ChangePasswordForm({
   const isPharmacyAdmin = roleType === 'pharmacy-admin'
   const isPharmacist = roleType === 'pharmacist'
 
-  const hasMinLength = form.newPassword.length >= 8
+  const hasMinLength = form.newPassword.length >= 8 && form.newPassword.length <= MAX_PASSWORD_LENGTH
   const hasUpper = /[A-Z]/.test(form.newPassword)
   const hasLower = /[a-z]/.test(form.newPassword)
   const hasNumber = /[0-9]/.test(form.newPassword)
@@ -69,6 +71,7 @@ export default function ChangePasswordForm({
     if (!value) return 'Please fill the box.'
     if (fieldName === 'newPassword') {
       if (value.length < 8) return 'Password must be at least 8 characters.'
+      if (value.length > MAX_PASSWORD_LENGTH) return `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`
       if (!/[A-Z]/.test(value)) return 'At least 1 uppercase letter.'
       if (!/[a-z]/.test(value)) return 'At least 1 lowercase letter.'
       if (!/[0-9]/.test(value)) return 'At least 1 number.'
@@ -162,6 +165,7 @@ export default function ChangePasswordForm({
             type={showCurrentPassword ? 'text' : 'password'}
             value={form.currentPassword}
             minLength={8}
+            maxLength={MAX_PASSWORD_LENGTH}
             required
             aria-invalid={Boolean(submitted && errors.currentPassword)}
             placeholder="Enter current password..."
@@ -197,6 +201,7 @@ export default function ChangePasswordForm({
             type={showNewPassword ? 'text' : 'password'}
             value={form.newPassword}
             minLength={8}
+            maxLength={MAX_PASSWORD_LENGTH}
             required
             aria-invalid={Boolean(submitted && errors.newPassword)}
             placeholder="Enter strong new password..."
@@ -245,7 +250,7 @@ export default function ChangePasswordForm({
             <span className={`requirement-vital-indicator ${hasMinLength ? 'met' : ''}`}>
               {hasMinLength ? <LuCheckCircle size={15} /> : <LuCircle size={15} />}
             </span>
-            <span>Minimum 8 characters</span>
+            <span>8–32 characters</span>
           </li>
           <li className={hasUpper ? 'met' : ''}>
             <span className={`requirement-vital-indicator ${hasUpper ? 'met' : ''}`}>
@@ -281,6 +286,7 @@ export default function ChangePasswordForm({
             type={showConfirmPassword ? 'text' : 'password'}
             value={form.confirmPassword}
             minLength={8}
+            maxLength={MAX_PASSWORD_LENGTH}
             required
             aria-invalid={Boolean(submitted && errors.confirmPassword)}
             placeholder="Confirm new password..."

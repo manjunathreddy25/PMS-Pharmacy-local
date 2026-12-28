@@ -850,6 +850,25 @@
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+  flex-wrap: wrap;
+}
+
+.med-layout-container .dispense-table-panel .med-catalogue-filters .med-search-wrap {
+  flex: 1 1 240px;
+  min-width: 220px;
+  max-width: none;
+}
+
+.med-layout-container .dispense-table-panel .med-catalogue-filters .med-filters {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.med-layout-container .dispense-table-panel .med-catalogue-filters .med-filters select {
+  max-width: 155px;
+  padding: 0 10px;
+  text-overflow: ellipsis;
 }
 
 .med-expiry-cell {

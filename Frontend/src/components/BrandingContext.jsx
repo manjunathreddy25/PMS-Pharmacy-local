@@ -165,9 +165,6 @@ export function BrandingProvider({ children }) {
   }, [])
 
   const hasPharmacySessionToken = useCallback(() => {
-    if (typeof window !== 'undefined' && String(window.location?.pathname || '').startsWith('/super-admin')) {
-      return false
-    }
     const pathname = typeof window !== 'undefined' ? String(window.location?.pathname || '') : ''
     if (pathname.startsWith('/pharmacist')) {
       return Boolean(authTokenFor('pharmacy/branding', 'pharmacist'))
@@ -175,7 +172,7 @@ export function BrandingProvider({ children }) {
     if (pathname.startsWith('/admin')) {
       return Boolean(authTokenFor('pharmacy/branding', 'pharmacyAdmin'))
     }
-    return Boolean(authTokenFor('pharmacy/branding', 'pharmacyAdmin') || authTokenFor('pharmacy/branding', 'pharmacist'))
+    return false
   }, [])
 
   const syncPharmacyLogoFromStorage = useCallback(async ({ revalidate = false } = {}) => {
