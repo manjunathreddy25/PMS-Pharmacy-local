@@ -14,6 +14,7 @@ import {
 } from '../../config/api'
 import AdminLayout from './AdminLayout'
 import DashboardGreetingCard from '../../components/DashboardGreetingCard'
+import { buildMainBranchRecord, countDisplayBranches } from './branchUtils'
 
 function parseFlexibleDate(raw) {
   if (!raw) return null
@@ -148,6 +149,7 @@ function AdminDashboard() {
   const [dailySalesData, setDailySalesData] = useState(null)
   const [paymentsList, setPaymentsList] = useState([])
   const [branchesList, setBranchesList] = useState([])
+  const [branchesLoaded, setBranchesLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
   const [salesFilter, setSalesFilter] = useState('7d')
   const [dashboardError, setDashboardError] = useState('')
@@ -164,7 +166,7 @@ function AdminDashboard() {
     return ctrl.signal
   }
 
-  async function loadDashboardData() {
+  async function loadDashboardData({ forceBranches = false } = {}) {
     const token = sessionStorage.getItem('pharmacyAdminToken') || localStorage.getItem('pharmacyAdminToken') || sessionStorage.getItem('superAdminToken') || localStorage.getItem('superAdminToken')
     if (!token) {
       setLoading(false)
@@ -197,6 +199,7 @@ function AdminDashboard() {
         setDailySalesData(null)
         setPaymentsList([])
         setBranchesList([])
+        setBranchesLoaded(true)
         setLoading(false)
       }
       return
@@ -206,12 +209,20 @@ function AdminDashboard() {
 
     // Stage 1: Fast metrics and branch overview with independent controllers
     const pDash = getPharmacyAdminDashboard({ range: 'today' }, { signal: getChildSignal('dashboard'), timeout: 15000 })
-    const pBranch = listPharmacyBranches({}, { signal: getChildSignal('branches'), timeout: 15000 })
+    const pBranch = listPharmacyBranches(
+      {},
+      { signal: getChildSignal('branches'), timeout: 15000, ...(forceBranches ? { force: true } : {}) }
+    )
 
     Promise.allSettled([pDash, pBranch]).then(([dashRes, branchRes]) => {
       if (currentRequestId !== dashboardRequest.current) return
       if (dashRes.status === 'fulfilled') setDashboard(unwrap(dashRes.value))
-      if (branchRes.status === 'fulfilled') setBranchesList(unwrapArray(branchRes.value))
+      if (branchRes.status === 'fulfilled') {
+        setBranchesList(unwrapArray(branchRes.value))
+        setBranchesLoaded(true)
+      } else if (!isAbortError(branchRes.reason)) {
+        setBranchesLoaded(true)
+      }
     })
 
     // Stage 2: Operational Data with independent controllers
@@ -289,7 +300,12 @@ function AdminDashboard() {
         }
 
         if (dashRes.status === 'fulfilled') setDashboard(unwrap(dashRes.value))
-        if (branchRes.status === 'fulfilled') setBranchesList(unwrapArray(branchRes.value))
+        if (branchRes.status === 'fulfilled') {
+          setBranchesList(unwrapArray(branchRes.value))
+          setBranchesLoaded(true)
+        } else if (!isAbortError(branchRes.reason)) {
+          setBranchesLoaded(true)
+        }
       })
       .finally(() => {
         if (currentRequestId === dashboardRequest.current) {
@@ -309,9 +325,10 @@ function AdminDashboard() {
       if (e?.type === 'storage' && e?.key && !['workingPharmacyId', 'workingBranchId', 'pharmacyAdminAssignment', 'pharmacyAdminUser'].includes(e.key)) {
         return
       }
+      const forceBranches = e?.type === 'pms:branches-updated' || e?.type === 'pms:tenant-updated' || e?.type === 'storage'
       clearTimeout(syncTimeout)
       syncTimeout = setTimeout(() => {
-        if (isMounted) loadDashboardData()
+        if (isMounted) loadDashboardData({ forceBranches })
       }, 150)
     }
 
@@ -326,6 +343,7 @@ function AdminDashboard() {
     window.addEventListener('pms:stock-updated', handleDashboardSync)
     window.addEventListener('pms:purchase-orders-updated', handleDashboardSync)
     window.addEventListener('pms:branches-updated', handleDashboardSync)
+    window.addEventListener('pms:tenant-updated', handleDashboardSync)
     window.addEventListener('storage', handleDashboardSync)
 
     return () => {
@@ -346,6 +364,7 @@ function AdminDashboard() {
       window.removeEventListener('pms:stock-updated', handleDashboardSync)
       window.removeEventListener('pms:purchase-orders-updated', handleDashboardSync)
       window.removeEventListener('pms:branches-updated', handleDashboardSync)
+      window.removeEventListener('pms:tenant-updated', handleDashboardSync)
       window.removeEventListener('storage', handleDashboardSync)
     }
   }, [])
@@ -560,18 +579,13 @@ function AdminDashboard() {
     const lowStock = Math.max(rawLowStock, computedLowStock)
     const expiryAlerts = Math.max(rawExpiryAlerts, computedExpiryAlerts)
 
-    // Compute total unique branches
+    // Compute total unique branches using the exact same resolution rules as the Branches page
     const activePharmacyId = String(sessionStorage.getItem('workingPharmacyId') || localStorage.getItem('workingPharmacyId') || '')
     const assignment = JSON.parse(sessionStorage.getItem('pharmacyAdminAssignment') || localStorage.getItem('pharmacyAdminAssignment') || '{}')
     const user = JSON.parse(sessionStorage.getItem('pharmacyAdminUser') || localStorage.getItem('pharmacyAdminUser') || '{}')
     const hasPharmacy = Boolean(assignment?.pharmacyId || user?.pharmacyId || activePharmacyId || assignment?.isPharmacyAssigned || user?.isPharmacyAssigned)
-
-    let totalBranchesCount = 0
-    if (hasPharmacy) {
-      const isDeletedRecord = (b) => Boolean(b?.isDeleted || b?.IsDeleted || b?.deletedAt || b?.DeletedAt)
-      const validSubBranches = branchesList.filter(b => !isDeletedRecord(b) && !String(b?.name || b?.branchName || '').toLowerCase().includes('main branch'))
-      totalBranchesCount = 1 + validSubBranches.length
-    }
+    const mainBranchRecord = hasPharmacy ? buildMainBranchRecord() : null
+    const totalBranchesCount = hasPharmacy ? countDisplayBranches(branchesList, mainBranchRecord) : 0
 
     return {
       source,
@@ -804,7 +818,11 @@ function AdminDashboard() {
               {card.icon}
             </div>
             <div className="stat-card-body">
-              <strong className="stat-card-val">{loading && !dashboard ? '—' : card.val}</strong>
+              <strong className="stat-card-val">
+                {card.id === 'branches'
+                  ? (!branchesLoaded && loading ? '—' : card.val)
+                  : (loading && !dashboard ? '—' : card.val)}
+              </strong>
               <label>{card.label}</label>
             </div>
           </div>

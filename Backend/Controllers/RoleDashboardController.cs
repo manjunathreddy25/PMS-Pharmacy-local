@@ -163,7 +163,7 @@ public sealed class PharmacyAdminDashboardController : PharmacyApiControllerBase
             .Select(g => new { InternalBranchId = g.Key, TotalSales = g.Sum(x => x.GrandTotal), TotalBills = g.Count() })
             .ToListAsync(cancellationToken);
         var branchRows = await _db.Branches.AsNoTracking()
-            .Where(x => x.PharmacyId == pharmacyId)
+            .Where(x => x.PharmacyId == pharmacyId && x.IsActive)
             .Select(x => new { x.Id, x.Name })
             .ToListAsync(cancellationToken);
         var branchIdentityRows = await _db.PharmacyBranchIdentities.AsNoTracking()
@@ -187,7 +187,7 @@ public sealed class PharmacyAdminDashboardController : PharmacyApiControllerBase
             IsPharmacyAssigned = true,
             PharmacyId = pharmacyId,
             BranchId = await PharmacyPublicBranchMapper.GetPublicBranchIdAsync(_db, pharmacyId, branchId, cancellationToken),
-            TotalBranches = await _db.Branches.CountAsync(x => x.PharmacyId == pharmacyId, cancellationToken),
+            TotalBranches = branchRows.Count,
             BranchPerformance = branchPerformance,
             Summary = new
             {

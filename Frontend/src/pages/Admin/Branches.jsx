@@ -21,6 +21,17 @@ import {
   migrateLegacyCache,
 } from '../../config/api'
 import AdminLayout from './AdminLayout'
+import {
+  branchIdOf as idOf,
+  branchNameOf as nameOf,
+  branchStatusOf as statusOf,
+  isActiveBranch as isActive,
+  isDeletedBranchRecord as isDeletedRecord,
+  isDefaultOwnerPharmacy as isDefaultOwner,
+  buildMainBranchRecord as buildMainBranch,
+  resolveDisplayBranches,
+  extractBranchesList as listFrom,
+} from './branchUtils'
 import '../Super Admin/Branches.css'
 
 const headers = ['S.No.', 'Branch', 'Contact', 'Location', 'Status', 'Actions']
@@ -52,16 +63,6 @@ function pharmacyIdOf(p) {
   return String(item.pharmacyId || item.PharmacyId || item.id || item._id || '').trim()
 }
 
-const listFrom = (response) => {
-  if (Array.isArray(response)) return response
-  if (Array.isArray(response?.data)) return response.data
-  if (Array.isArray(response?.data?.branches)) return response.data.branches
-  if (Array.isArray(response?.branches)) return response.branches
-  if (Array.isArray(response?.items)) return response.items
-  if (Array.isArray(response?.results)) return response.results
-  return []
-}
-
 function readStoredValue(key) {
   const value = sessionStorage.getItem(key) || localStorage.getItem(key)
   if (!value) return null
@@ -72,14 +73,6 @@ function readStoredValue(key) {
   }
 }
 
-const idOf = (branch) => branch?._id || branch?.id || branch?.branchId || branch?.BranchId
-const nameOf = (branch) => branch?.name || branch?.branchName || branch?.BranchName || '-'
-const statusOf = (branch) => {
-  const value = branch?.status ?? branch?.Status ?? branch?.isActive ?? branch?.IsActive
-  if (typeof value === 'boolean') return value ? 'Active' : 'Inactive'
-  return value || 'Active'
-}
-const isActive = (branch) => String(statusOf(branch)).toLowerCase() === 'active'
 const text = (value, fallback = '-') => String(value || '').trim() || fallback
 
 function branchField(branch, field) {
@@ -154,60 +147,6 @@ function payloadFrom(form) {
   return Object.fromEntries(Object.entries(form).filter(([, value]) => String(value || '').trim() !== ''))
 }
 
-function isDefaultOwner(name) {
-  return String(name || '').trim().toLowerCase() === 'goutham pharmacy'
-}
-
-function buildMainBranch(settings = {}) {
-  const assignment = readStoredValue('pharmacyAdminAssignment') || {}
-  const user = readStoredValue('pharmacyAdminUser') || {}
-  const activePharmacyId = String(sessionStorage.getItem('workingPharmacyId') || localStorage.getItem('workingPharmacyId') || '')
-  const isAssigned = Boolean(assignment?.isPharmacyAssigned || user?.isPharmacyAssigned || activePharmacyId)
-  if (!isAssigned) return null
-
-  const pharmacyId = activePharmacyId || assignment.pharmacyId || assignment.PharmacyId || user.pharmacyId || user.PharmacyId || ''
-  const name = assignment.pharmacyName || user.pharmacyName || settings.pharmacyName || ''
-  if (!name || isDefaultOwner(name)) return null
-
-  const branchId = assignment.branchId || assignment.mainBranchId || ''
-  const phone = assignment.pharmacyContactNumber || assignment.phone || assignment.mobileNumber || user.phone || ''
-  const email = assignment.pharmacyEmail || assignment.email || user.email || ''
-  const address = assignment.pharmacyAddress || assignment.address || ''
-
-  return {
-    id: String(branchId),
-    branchId: String(branchId),
-    name,
-    branchName: name,
-    phone,
-    email,
-    address,
-    city: assignment.city || '',
-    district: assignment.district || '',
-    state: assignment.state || '',
-    country: assignment.country || 'India',
-    postalCode: assignment.postalCode || '',
-    status: 'Active',
-    isMainBranch: true,
-  }
-}
-
-function isMainBranchRecord(b, mainBranch) {
-  if (!b) return false
-  if (b.isMainBranch === false || b.isSubBranch === true) return false
-  if (b.isMainBranch === true || b.IsMainBranch === true) return true
-  const bName = String(nameOf(b) || '').trim().toLowerCase()
-  if (bName.includes('sub branch') || bName.includes('sub-branch')) return false
-  if (bName.includes('main branch')) return true
-  if (mainBranch) {
-    const mName = String(nameOf(mainBranch) || '').trim().toLowerCase().replace(/\s*-\s*main\s*branch/i, '')
-    if (mName && bName === mName && (String(idOf(b)) === String(idOf(mainBranch)) || Number(idOf(b)) === 1)) {
-      return true
-    }
-  }
-  return false
-}
-
 function BranchNameCell({ branch, index, pharmacies = [] }) {
   const id = idOf(branch) || index + 1
   const linkedId = branch?.pharmacyId || branch?.PharmacyId
@@ -263,36 +202,10 @@ export default function AdminBranches() {
   const [mainBranch, setMainBranch] = useState(() => buildMainBranch())
   
 
-  const displayBranches = useMemo(() => {
-    // 1. Detect if backend branches already has the Main Branch record
-    const backendMain = branches.find((b) => isMainBranchRecord(b, mainBranch))
-    const resolvedMain = backendMain
-      ? {
-          ...(mainBranch || {}),
-          ...backendMain,
-          isMainBranch: true,
-          name: (nameOf(mainBranch) && nameOf(mainBranch) !== '-' ? nameOf(mainBranch) : nameOf(backendMain)).replace(/\s*-\s*main\s+branch/i, ''),
-          branchName: (nameOf(mainBranch) && nameOf(mainBranch) !== '-' ? nameOf(mainBranch) : nameOf(backendMain)).replace(/\s*-\s*main\s+branch/i, ''),
-          phone: branchField(backendMain, 'phone') !== '-' ? branchField(backendMain, 'phone') : branchField(mainBranch, 'phone'),
-          email: branchField(backendMain, 'email') !== '-' ? branchField(backendMain, 'email') : branchField(mainBranch, 'email'),
-          address: backendMain.address || backendMain.Address || mainBranch?.address || '',
-          city: backendMain.city || backendMain.City || mainBranch?.city || '',
-          district: backendMain.district || backendMain.District || mainBranch?.district || '',
-          state: backendMain.state || backendMain.State || mainBranch?.state || '',
-          country: backendMain.country || backendMain.Country || mainBranch?.country || 'India',
-          postalCode: backendMain.postalCode || backendMain.PostalCode || backendMain.pincode || mainBranch?.postalCode || '',
-        }
-      : mainBranch
-
-    // 2. Only actual sub branches remain (eliminating ANY duplicate of main branch)
-    const subBranches = branches.filter((b) => {
-      if (backendMain && b === backendMain) return false
-      if (isMainBranchRecord(b, resolvedMain)) return false
-      return true
-    })
-
-    return resolvedMain ? [resolvedMain, ...subBranches] : subBranches
-  }, [mainBranch, branches])
+  const displayBranches = useMemo(
+    () => resolveDisplayBranches(branches, mainBranch),
+    [mainBranch, branches]
+  )
 
   async function loadMainBranchDetails() {
     setMainBranch(buildMainBranch())
@@ -339,7 +252,6 @@ export default function AdminBranches() {
       }
       const response = await listPharmacyBranches()
       if (requestId !== branchRequestRef.current) return
-      const isDeletedRecord = (b) => Boolean(b?.isDeleted || b?.IsDeleted || b?.deletedAt || b?.DeletedAt || b?.deletedOn || b?.DeletedOn)
       const remoteList = listFrom(response).filter((b) => !isDeletedRecord(b))
       setBranches(remoteList)
     } catch (requestError) {
@@ -554,6 +466,7 @@ export default function AdminBranches() {
       setCurrentBranch(null)
       setForm(emptyForm)
       await loadBranches()
+      window.dispatchEvent(new CustomEvent('pms:branches-updated', { detail: { action: isEditing ? 'updated' : 'created' } }))
       showToast(isEditing ? 'Sub branch updated successfully.' : 'Sub branch created successfully.')
     } catch (requestError) {
       const msg = requestError.message || 'Unable to save sub branch.'
@@ -576,6 +489,7 @@ export default function AdminBranches() {
     }
     try {
       await changePharmacyBranchStatus(id, { status: nextStatus, isActive: nextActive, IsActive: nextActive })
+      window.dispatchEvent(new CustomEvent('pms:branches-updated', { detail: { action: 'status-changed', id, status: nextStatus } }))
       showToast(`Sub branch marked as ${nextStatus}.`)
     } catch (requestError) {
       setError(requestError.message || 'Unable to update sub branch status.')
@@ -605,6 +519,7 @@ export default function AdminBranches() {
     if (branch?.isMainBranch) setMainBranch(null)
     setBranches((items) => items.filter((item) => idOf(item) !== id))
     await loadBranches()
+    window.dispatchEvent(new CustomEvent('pms:branches-updated', { detail: { action: 'deleted', id } }))
     showToast('Branch deleted successfully.')
   }
 
